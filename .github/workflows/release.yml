@@ -1,0 +1,64 @@
+name: Release Windows Build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build Tauri NSIS installer
+        run: npx tauri build
+
+      - name: Package Portable ZIP
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $stage = "release-portable/CrystalTranslate-$version-portable"
+          New-Item -ItemType Directory -Force -Path "$stage/scripts" | Out-Null
+          Copy-Item "src-tauri/target/release/crystal-translate.exe" "$stage/CrystalTranslate.exe"
+          Copy-Item "scripts/install-resources.ps1" "$stage/scripts/"
+          Copy-Item "resources.manifest.json" "$stage/"
+          Copy-Item "AI_INSTALL_GUIDE.md" "$stage/"
+          Copy-Item "LICENSE" "$stage/"
+          New-Item -ItemType File -Path "$stage/portable.flag" -Force | Out-Null
+          Compress-Archive -Path "$stage/*" -DestinationPath "CrystalTranslate_${version}_x64-portable.zip" -Force
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          generate_release_notes: true
+          files: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            CrystalTranslate_*_x64-portable.zip

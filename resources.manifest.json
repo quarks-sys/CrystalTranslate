@@ -1,0 +1,89 @@
+{
+  "schemaVersion": "1.0",
+  "app": "CrystalTranslate",
+  "description": "Machine-readable optional resource manifest for CrystalTranslate. Supports both in-app one-click installation and automated AI-assistant delegation.",
+  "configPaths": {
+    "standardWindows": "%APPDATA%\\CrystalTranslate\\config.json",
+    "portableRelative": ".\\user_data\\config.json"
+  },
+  "resources": [
+    {
+      "id": "ollama_runtime",
+      "category": "runtime",
+      "name": "Ollama Local Model Runtime",
+      "optional": true,
+      "sizeApprox": "750 MB",
+      "minVramGb": 0,
+      "install": {
+        "winget": "winget install -e --id Ollama.Ollama --accept-package-agreements --accept-source-agreements",
+        "directInstallerUrl": "https://ollama.com/download/OllamaSetup.exe",
+        "silentArgs": "/VERYSILENT"
+      },
+      "verify": {
+        "command": "ollama --version",
+        "httpHealthCheck": "http://127.0.0.1:11434/api/tags"
+      }
+    },
+    {
+      "id": "hy-mt1.5-1.8b",
+      "category": "model",
+      "name": "Tencent HY-MT1.5 1.8B (Q4_K_M)",
+      "optional": true,
+      "requires": ["ollama_runtime"],
+      "sizeApprox": "1.13 GB",
+      "minVramGb": 2,
+      "recommendedFor": "Fastest edge/desktop local translation with glossary control (100+ tok/s on RTX 2060+)",
+      "sourceHfRepo": "hf.co/mradermacher/HY-MT1.5-1.8B-GGUF:Q4_K_M",
+      "ollamaModelName": "hy-mt1.5-1.8b",
+      "customModelfileRequired": true,
+      "verify": {
+        "ollamaTagContains": "hy-mt1.5-1.8b"
+      }
+    },
+    {
+      "id": "translategemma:4b",
+      "category": "model",
+      "name": "Google TranslateGemma 4B",
+      "optional": true,
+      "requires": ["ollama_runtime"],
+      "sizeApprox": "3.3 GB",
+      "minVramGb": 5,
+      "recommendedFor": "Highest semantic nuance on 6GB+ VRAM GPUs (RTX 2060/3060/4060+)",
+      "ollamaModelName": "translategemma:4b",
+      "customModelfileRequired": false,
+      "verify": {
+        "ollamaTagContains": "translategemma:4b"
+      }
+    },
+    {
+      "id": "qwen3:4b",
+      "category": "model",
+      "name": "Alibaba Qwen3 4B",
+      "optional": true,
+      "requires": ["ollama_runtime"],
+      "sizeApprox": "2.6 GB",
+      "minVramGb": 4,
+      "recommendedFor": "Idiomatic Simplified/Traditional Chinese & English rewriting",
+      "ollamaModelName": "qwen3:4b",
+      "customModelfileRequired": false,
+      "verify": {
+        "ollamaTagContains": "qwen3:4b"
+      }
+    },
+    {
+      "id": "qwen3:8b",
+      "category": "model",
+      "name": "Alibaba Qwen3 8B",
+      "optional": true,
+      "requires": ["ollama_runtime"],
+      "sizeApprox": "5.2 GB",
+      "minVramGb": 8,
+      "recommendedFor": "High-VRAM desktops (8GB+ VRAM) wanting flagship local quality",
+      "ollamaModelName": "qwen3:8b",
+      "customModelfileRequired": false,
+      "verify": {
+        "ollamaTagContains": "qwen3:8b"
+      }
+    }
+  ]
+}

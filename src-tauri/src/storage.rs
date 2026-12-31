@@ -1,0 +1,345 @@
+use chrono::{Local, TimeZone};
+use lru::LruCache;
+use parking_lot::Mutex;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::num::NonZeroUsize;
+use std::path::Path;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRecord {
+    pub id: String,
+    pub source_text: String,
+    pub translated_text: String,
+    pub detected_lang: String,
+    pub target_lang: String,
+    pub engine_label: String,
+    pub source_app: String,
+    pub is_favorite: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlossaryItem {
+    pub id: String,
+    pub source_term: String,
+    pub target_term: String,
+    pub target_lang: String,
+    pub note: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsSummary {
+    pub today_count: usize,
+    pub total_count: usize,
+    pub favorite_count: usize,
+    pub glossary_count: usize,
+    pub cache_entries: usize,
+    pub portable_mode: bool,
+    pub data_dir: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedTranslation {
+    pub translated_text: String,
+    pub engine_label: String,
+    pub phonetic: Option<String>,
+    pub dict_json: Option<String>,
+}
+
+pub struct Storage {
+    conn: Mutex<Connection>,
+    cache: Mutex<LruCache<String, CachedTranslation>>,
+    data_dir: String,
+    portable_mode: bool,
+}
+
+impl Storage {
+    pub fn open(data_dir: &Path, portable_mode: bool) -> Result<Self, String> {
+        let db_path = data_dir.join("crystal.db");
+        let conn = Connection::open(&db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            CREATE TABLE IF NOT EXISTS history (
+                id TEXT PRIMARY KEY,
+                source_text TEXT NOT NULL,
+                translated_text TEXT NOT NULL,
+                detected_lang TEXT NOT NULL,
+                target_lang TEXT NOT NULL,
+                engine_label TEXT NOT NULL,
+                source_app TEXT NOT NULL DEFAULT '',
+                is_favorite INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_history_created ON history(created_at DESC);
+            CREATE TABLE IF NOT EXISTS glossary (
+                id TEXT PRIMARY KEY,
+                source_term TEXT NOT NULL,
+                target_term TEXT NOT NULL,
+                target_lang TEXT NOT NULL DEFAULT 'all',
+                note TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_glossary_term ON glossary(source_term);
+            ",
+        )
+        .map_err(|e| format!("初始化数据库表失败: {e}"))?;
+
+        Ok(Self {
+            conn: Mutex::new(conn),
+            cache: Mutex::new(LruCache::new(NonZeroUsize::new(512).unwrap())),
+            data_dir: data_dir.to_string_lossy().to_string(),
+            portable_mode,
+        })
+    }
+
+    pub fn cache_get(&self, key: &str) -> Option<CachedTranslation> {
+        self.cache.lock().get(key).cloned()
+    }
+
+    pub fn cache_put(&self, key: String, val: CachedTranslation) {
+        self.cache.lock().put(key, val);
+    }
+
+    pub fn clear_cache(&self) {
+        self.cache.lock().clear();
+    }
+
+    pub fn insert_history(
+        &self,
+        source_text: &str,
+        translated_text: &str,
+        detected_lang: &str,
+        target_lang: &str,
+        engine_label: &str,
+        source_app: &str,
+        max_items: usize,
+    ) -> Result<String, String> {
+        let id = Uuid::new_v4().to_string();
+        let now = chrono::Utc::now().timestamp_millis();
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO history (id, source_text, translated_text, detected_lang, target_lang, engine_label, source_app, is_favorite, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)",
+            params![
+                id,
+                source_text,
+                translated_text,
+                detected_lang,
+                target_lang,
+                engine_label,
+                source_app,
+                now
+            ],
+        )
+        .map_err(|e| format!("写入历史失败: {e}"))?;
+
+        // Prune non-favorite rows beyond max_items
+        let _ = conn.execute(
+            "DELETE FROM history WHERE is_favorite = 0 AND id NOT IN (
+                SELECT id FROM history ORDER BY created_at DESC LIMIT ?1
+            )",
+            params![max_items as i64],
+        );
+
+        Ok(id)
+    }
+
+    pub fn list_history(
+        &self,
+        query: &str,
+        favorites_only: bool,
+        limit: usize,
+    ) -> Result<Vec<HistoryRecord>, String> {
+        let conn = self.conn.lock();
+        let pattern = format!("%{}%", query.trim());
+        let sql = if favorites_only {
+            "SELECT id, source_text, translated_text, detected_lang, target_lang, engine_label, source_app, is_favorite, created_at
+             FROM history
+             WHERE is_favorite = 1 AND (source_text LIKE ?1 OR translated_text LIKE ?1)
+             ORDER BY created_at DESC LIMIT ?2"
+        } else {
+            "SELECT id, source_text, translated_text, detected_lang, target_lang, engine_label, source_app, is_favorite, created_at
+             FROM history
+             WHERE source_text LIKE ?1 OR translated_text LIKE ?1
+             ORDER BY created_at DESC LIMIT ?2"
+        };
+
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![pattern, limit as i64], |r| {
+                Ok(HistoryRecord {
+                    id: r.get(0)?,
+                    source_text: r.get(1)?,
+                    translated_text: r.get(2)?,
+                    detected_lang: r.get(3)?,
+                    target_lang: r.get(4)?,
+                    engine_label: r.get(5)?,
+                    source_app: r.get(6)?,
+                    is_favorite: r.get::<_, i32>(7)? != 0,
+                    created_at: r.get(8)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok(item) = row {
+                out.push(item);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn toggle_favorite(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn.lock();
+        let current: i32 = conn
+            .query_row(
+                "SELECT is_favorite FROM history WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let next = if current == 0 { 1 } else { 0 };
+        conn.execute(
+            "UPDATE history SET is_favorite = ?1 WHERE id = ?2",
+            params![next, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(next != 0)
+    }
+
+    pub fn delete_history(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM history WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn clear_history(&self, keep_favorites: bool) -> Result<(), String> {
+        let conn = self.conn.lock();
+        if keep_favorites {
+            conn.execute("DELETE FROM history WHERE is_favorite = 0", [])
+                .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute("DELETE FROM history", [])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn list_glossary(&self) -> Result<Vec<GlossaryItem>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, source_term, target_term, target_lang, note, created_at
+                 FROM glossary ORDER BY created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(GlossaryItem {
+                    id: r.get(0)?,
+                    source_term: r.get(1)?,
+                    target_term: r.get(2)?,
+                    target_lang: r.get(3)?,
+                    note: r.get(4)?,
+                    created_at: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok(item) = row {
+                out.push(item);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_glossary(
+        &self,
+        id: Option<String>,
+        source_term: String,
+        target_term: String,
+        target_lang: String,
+        note: String,
+    ) -> Result<GlossaryItem, String> {
+        let item_id = id.unwrap_or_else(|| Uuid::new_v4().to_string());
+        let now = chrono::Utc::now().timestamp_millis();
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO glossary (id, source_term, target_term, target_lang, note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+               source_term = excluded.source_term,
+               target_term = excluded.target_term,
+               target_lang = excluded.target_lang,
+               note = excluded.note",
+            params![item_id, source_term, target_term, target_lang, note, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(GlossaryItem {
+            id: item_id,
+            source_term,
+            target_term,
+            target_lang,
+            note,
+            created_at: now,
+        })
+    }
+
+    pub fn delete_glossary(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM glossary WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn stats(&self) -> Result<StatsSummary, String> {
+        let conn = self.conn.lock();
+        let today = Local::now().date_naive();
+        let start_of_day = Local
+            .from_local_datetime(&today.and_hms_opt(0, 0, 0).unwrap())
+            .single()
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or(0);
+
+        let today_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM history WHERE created_at >= ?1",
+                params![start_of_day],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let total_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0))
+            .unwrap_or(0);
+        let favorite_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM history WHERE is_favorite = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let glossary_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM glossary", [], |r| r.get(0))
+            .unwrap_or(0);
+
+        Ok(StatsSummary {
+            today_count: today_count.max(0) as usize,
+            total_count: total_count.max(0) as usize,
+            favorite_count: favorite_count.max(0) as usize,
+            glossary_count: glossary_count.max(0) as usize,
+            cache_entries: self.cache.lock().len(),
+            portable_mode: self.portable_mode,
+            data_dir: self.data_dir.clone(),
+        })
+    }
+}
