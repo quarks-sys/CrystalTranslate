@@ -30,7 +30,161 @@
   animation: shimmerPulse 1.5s ease-in-out infinite;
 }
 
+/* Waiting light, adapted from border-beam (MIT, see public/third-party-notices.txt) */
+@property --light-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: true;
+}
+
+@keyframes lightTurn {
+  to {
+    --light-angle: 360deg;
+  }
+}
+
+@keyframes lightDrift {
+  0%, 100% {
+    filter: hue-rotate(calc(-1 * var(--light-drift))) brightness(1.3) saturate(var(--light-saturation));
+  }
+  50% {
+    filter: hue-rotate(var(--light-drift)) brightness(1.3) saturate(var(--light-saturation));
+  }
+}
+
+@keyframes lightIn {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The beam is set here, not in tokens.css: a variable keeps the angle of the element it is set on */
+.waiting-light {
+  --light-colors:
+    radial-gradient(ellipse 70px 40px at 33% -7%, var(--light-1), transparent),
+    radial-gradient(ellipse 60px 35px at 12% -5%, var(--light-2), transparent),
+    radial-gradient(ellipse 40px 70px at 2% 68%, var(--light-3), transparent),
+    radial-gradient(ellipse 20px 35px at 2% 68%, var(--light-4), transparent),
+    radial-gradient(ellipse 180px 32px at 74% 100%, var(--light-5), transparent),
+    radial-gradient(ellipse 85px 26px at 55% 100%, var(--light-6), transparent),
+    radial-gradient(ellipse 74px 32px at 94% 0%, var(--light-7), transparent),
+    radial-gradient(ellipse 26px 42px at 100% 27%, var(--light-8), transparent),
+    radial-gradient(ellipse 52px 48px at 100% 27%, var(--light-9), transparent);
+  --light-beam: conic-gradient(
+    from var(--light-angle),
+    transparent 30%,
+    rgb(0 0 0 / 0.1) 36%,
+    rgb(0 0 0 / 0.35) 44%,
+    #000 52% 80%,
+    rgb(0 0 0 / 0.35) 86%,
+    rgb(0 0 0 / 0.1) 92%,
+    transparent 95%
+  );
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  overflow: hidden;
+  pointer-events: none;
+  transition: opacity 0.5s ease;
+  /* About 60 steps a second: every step repaints, and fast screens would otherwise ask for 240 */
+  animation: lightTurn 1.96s steps(118) infinite, lightIn 0.15s ease;
+}
+
+.waiting-light[data-leaving="true"] {
+  opacity: 0;
+}
+
+/* One chosen color: its neighbors keep the light lively, and the lightness stays visible in both modes */
+.waiting-light[data-tinted="true"] {
+  --light-main: oklch(from var(--light-tint) clamp(var(--light-tint-min), l, var(--light-tint-max)) c h);
+  --light-warm: oklch(from var(--light-tint) clamp(var(--light-tint-min), l, var(--light-tint-max)) c calc(h - 12));
+  --light-cool: oklch(from var(--light-tint) clamp(var(--light-tint-min), l, var(--light-tint-max)) c calc(h + 12));
+  --light-1: var(--light-main);
+  --light-2: var(--light-cool);
+  --light-3: var(--light-main);
+  --light-4: var(--light-warm);
+  --light-5: var(--light-main);
+  --light-6: var(--light-cool);
+  --light-7: var(--light-warm);
+  --light-8: var(--light-main);
+  --light-9: var(--light-cool);
+  --light-drift: 8deg;
+}
+
+.waiting-light > * {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.waiting-light-edge {
+  padding: 1px;
+  opacity: var(--light-edge);
+  background:
+    conic-gradient(
+      from var(--light-angle),
+      transparent 54%,
+      rgb(var(--light-core) / 0.1) 57%,
+      rgb(var(--light-core) / 0.3) 60%,
+      rgb(var(--light-core) / var(--light-core-peak)) 66%,
+      rgb(var(--light-core) / 0.3) 72%,
+      rgb(var(--light-core) / 0.1) 75%,
+      transparent 78%
+    ),
+    var(--light-colors);
+  mask: var(--light-beam), linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: intersect, exclude;
+  animation: lightDrift 12s steps(90) infinite;
+}
+
+.waiting-light-glow {
+  opacity: var(--light-glow);
+  background: var(--light-colors);
+  box-shadow: inset 0 0 9px 1px var(--light-rim);
+  mask:
+    var(--light-beam),
+    linear-gradient(#000, transparent 28px, transparent calc(100% - 28px), #000),
+    linear-gradient(to right, #000, transparent 28px, transparent calc(100% - 28px), #000);
+  mask-composite: intersect, add;
+  animation: lightDrift 12s steps(90) infinite;
+}
+
+.waiting-light-bloom {
+  opacity: var(--light-bloom);
+  filter: blur(8px);
+}
+
+.waiting-light-bloom::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--light-angle),
+    transparent 62%,
+    rgb(var(--light-core) / 0.2) 67%,
+    rgb(var(--light-core) / 0.85) 70%,
+    rgb(var(--light-core) / 0.2) 73%,
+    transparent 78%
+  );
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  /* No turning: all colors show at once, without the bright tip */
+  .waiting-light {
+    --light-beam: linear-gradient(#000 0 0);
+  }
+
+  .waiting-light-edge {
+    background: var(--light-colors);
+  }
+
+  .waiting-light-bloom {
+    display: none;
+  }
+
   *,
   *::before,
   *::after {

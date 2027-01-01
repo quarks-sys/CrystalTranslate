@@ -7,6 +7,7 @@ import { Button } from "../components/ui/Button";
 import { ConfirmButton } from "../components/ui/ConfirmButton";
 import { SegmentedControl } from "../components/ui/SegmentedControl";
 import { SettingRangeRow, SettingRow, SettingToggleRow } from "../components/ui/SettingRow";
+import { WaitingLightSettings } from "../components/ui/WaitingLightSettings";
 
 interface GeneralSettingsPageProps {
   config: AppConfig;
@@ -87,6 +88,12 @@ export const GeneralSettingsPage: React.FC<GeneralSettingsPageProps> = ({
             ]}
           />
         </SettingRow>
+        <WaitingLightSettings
+          appearance={config.appearance}
+          onChange={(partial) =>
+            onUpdateConfig({ ...config, appearance: { ...config.appearance, ...partial } })
+          }
+        />
       </section>
 
       <section className="crystal-surface px-5 pt-4 pb-1">

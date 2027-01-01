@@ -215,6 +215,7 @@ export const App: React.FC = () => {
 
             {activePage === "workspace" && (
               <WorkspacePage
+                appearance={config.appearance}
                 stats={stats}
                 prefillText={prefillText}
                 onConsumePrefill={() => setPrefillText("")}

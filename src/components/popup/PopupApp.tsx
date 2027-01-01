@@ -47,6 +47,7 @@ import {
 import { Button } from "../ui/Button";
 import { Tag } from "../ui/Tag";
 import { Switch } from "../ui/Switch";
+import { WaitingLight } from "../ui/WaitingLight";
 
 type QuickTarget = "auto" | TargetLang;
 type ReplaceStage = "idle" | "replaced" | "undone";
@@ -68,6 +69,7 @@ export const PopupApp: React.FC = () => {
   const [replaceStage, setReplaceStage] = useState<ReplaceStage>("idle");
   const [statusNote, setStatusNote] = useState<string>("");
   const cardRef = useRef<HTMLDivElement>(null);
+  const latestRequest = useRef(0);
 
   useAppearance(config.appearance);
 
@@ -130,6 +132,7 @@ export const PopupApp: React.FC = () => {
     async (text: string, mode: QuickTarget, appName?: string) => {
       const clean = text.trim();
       if (!clean) return;
+      const request = ++latestRequest.current;
       setLoading(true);
       setStreamMap({});
       setFavorited(false);
@@ -178,9 +181,11 @@ export const PopupApp: React.FC = () => {
           sourceApp: appName || sourceApp || "全局划词",
           recordHistory: true,
         });
+        if (request !== latestRequest.current) return;
         setResponse(res);
         setDetectedLabel(res.detectedLabel);
       } catch (e) {
+        if (request !== latestRequest.current) return;
         setResponse({
           requestId: "err",
           sourceText: clean,
@@ -201,7 +206,7 @@ export const PopupApp: React.FC = () => {
           ],
         });
       } finally {
-        setLoading(false);
+        if (request === latestRequest.current) setLoading(false);
       }
     },
     [sourceApp]
@@ -345,539 +350,542 @@ export const PopupApp: React.FC = () => {
 
   return (
     <div className="w-full h-full p-2 bg-transparent" onContextMenu={handleCardContextMenu}>
-      <div
-        ref={cardRef}
-        className="relative overflow-hidden flex flex-col animate-card-in"
-        style={{
-          borderRadius: "var(--r-card)",
-          background: "var(--card-solid)",
-          border: "1px solid var(--line)",
-          boxShadow: "var(--shadow-popover)",
-        }}
-      >
-        {/* Draggable Compact Top Bar (drag region isolated strictly to empty spacer so buttons NEVER misfire) */}
+      <div className="relative">
         <div
-          className="relative z-10 flex items-center justify-between gap-1.5 px-3.5 py-2.5 select-none"
-          style={{ borderBottom: "1px solid var(--line-subtle)" }}
+          ref={cardRef}
+          className="relative overflow-hidden flex flex-col animate-card-in"
+          style={{
+            borderRadius: "var(--r-card)",
+            background: "var(--card-solid)",
+            border: "1px solid var(--line)",
+            boxShadow: "var(--shadow-popover)",
+          }}
         >
-          <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-            <Tag>{detectedLabel}</Tag>
-
-            {/* Instant Target Switch Pills */}
-            <div
-              className="flex items-center p-0.5 gap-0.5"
-              style={{
-                borderRadius: "var(--r-pill)",
-                background: "color-mix(in srgb, var(--text) 5.5%, transparent)",
-              }}
-            >
-              {(
-                [
-                  { id: "auto", label: "智能" },
-                  { id: "en", label: "英" },
-                  { id: "zh-TW", label: "繁" },
-                  { id: "zh-Hans", label: "简" },
-                  { id: "both", label: "双" },
-                ] as { id: QuickTarget; label: string }[]
-              ).map((pill) => {
-                const active = targetMode === pill.id;
-                return (
-                  <button
-                    key={pill.id}
-                    type="button"
-                    onClick={() => handleQuickTarget(pill.id)}
-                    className="px-1 min-w-[22px] py-0.5 text-[12px] font-medium cursor-pointer transition-all"
-                    style={{
-                      borderRadius: "calc(var(--r-pill) - 2px)",
-                      background: active ? "var(--thumb)" : "transparent",
-                      color: active ? "var(--accent-text)" : "var(--text2)",
-                      boxShadow: active ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
-                    }}
-                  >
-                    {pill.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Dedicated Drag Spacer */}
+          {/* Draggable Compact Top Bar (drag region isolated strictly to empty spacer so buttons NEVER misfire) */}
           <div
-            data-tauri-drag-region
-            className="flex-1 self-stretch min-w-[8px] cursor-grab active:cursor-grabbing"
-          />
-
-          {/* Quick Settings + Pin + Close Controls */}
-          <div className="flex items-center gap-0.5 shrink-0">
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => setSettingsOpen((v) => !v)}
-              className="w-6 h-6 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)]"
-              style={{
-                borderRadius: "var(--r-pill)",
-                color: settingsOpen ? "var(--accent-text)" : "var(--text3)",
-                background: settingsOpen ? "var(--accent-soft)" : "transparent",
-              }}
-              title="悬浮窗快捷设置开关"
-              aria-label="悬浮窗快捷设置"
-            >
-              <Settings2 size={12.5} />
-            </button>
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => void handleTogglePin()}
-              className="w-6 h-6 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)]"
-              style={{
-                borderRadius: "var(--r-pill)",
-                color: pinned ? "var(--accent-text)" : "var(--text3)",
-                background: pinned ? "var(--accent-soft)" : "transparent",
-              }}
-              title={pinned ? "取消钉住" : "钉住译卡"}
-              aria-label={pinned ? "取消钉住" : "钉住译卡"}
-            >
-              {pinned ? <Pin size={12.5} /> : <PinOff size={12.5} />}
-            </button>
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => void handleClosePopup()}
-              className="w-6 h-6 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-              style={{ borderRadius: "var(--r-pill)", color: "var(--text3)" }}
-              title="关闭 (Esc)"
-              aria-label="关闭译卡"
-            >
-              <X size={13} />
-            </button>
-          </div>
-        </div>
-
-        {/* Inline Popup Quick Settings Drawer */}
-        {settingsOpen && (
-          <div
-            className="relative z-10 px-3.5 py-2.5 space-y-2 animate-card-in"
-            style={{
-              background: "color-mix(in srgb, var(--bg-subtle) 78%, transparent)",
-              borderBottom: "1px solid var(--line)",
-            }}
+            className="relative z-10 flex items-center justify-between gap-1.5 px-3.5 py-2.5 select-none"
+            style={{ borderBottom: "1px solid var(--line-subtle)" }}
           >
-            <div className="flex items-center justify-between text-[12px]">
-              <span className="font-medium" style={{ color: "var(--text)" }}>
-                全局划词翻译
-              </span>
-              <Switch
-                size="sm"
-                checked={config.trigger.enabled}
-                onChange={(enabled) => {
-                  const next = { ...config, trigger: { ...config.trigger, enabled } };
-                  setConfig(next);
-                  if (isTauriRuntime()) void setGlobalEnabled(enabled);
-                }}
-                ariaLabel="全局划词翻译"
-              />
-            </div>
+            <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+              <Tag>{detectedLabel}</Tag>
 
-            <div className="flex items-center justify-between text-[12px]">
-              <span style={{ color: "var(--text2)" }}>划词后直接替换，不弹卡片</span>
-              <Switch
-                size="sm"
-                checked={config.trigger.directReplace}
-                onChange={(directReplace) =>
-                  persistConfig({
-                    ...config,
-                    trigger: { ...config.trigger, directReplace },
-                  })
-                }
-                ariaLabel="划词后直接替换，不弹卡片"
-              />
-            </div>
-
-            <div className="flex items-center justify-between text-[12px]">
-              <span style={{ color: "var(--text2)" }}>替换后右键一键撤回原句</span>
-              <Switch
-                size="sm"
-                checked={config.trigger.rightClickUndoReplace}
-                onChange={(rightClickUndoReplace) =>
-                  persistConfig({
-                    ...config,
-                    trigger: { ...config.trigger, rightClickUndoReplace },
-                  })
-                }
-                ariaLabel="替换后右键一键撤回原句"
-              />
-            </div>
-
-            <div className="flex items-center justify-between text-[12px]">
-              <span style={{ color: "var(--text2)" }}>显示原文</span>
-              <Switch
-                size="sm"
-                checked={config.general.popupShowSource}
-                onChange={(popupShowSource) =>
-                  persistConfig({
-                    ...config,
-                    general: { ...config.general, popupShowSource },
-                  })
-                }
-                ariaLabel="显示原文"
-              />
-            </div>
-
-            <div className="flex items-center justify-between text-[12px]">
-              <span style={{ color: "var(--text2)" }}>点击外面自动收起</span>
-              <Switch
-                size="sm"
-                checked={config.general.popupAutoHideOnBlur}
-                onChange={(popupAutoHideOnBlur) =>
-                  persistConfig({
-                    ...config,
-                    general: { ...config.general, popupAutoHideOnBlur },
-                  })
-                }
-                ariaLabel="点击外面自动收起"
-              />
-            </div>
-
-            {/* Quick Default Target & Engine Switch */}
-            <div
-              className="pt-2 flex flex-wrap items-center justify-between gap-2"
-              style={{ borderTop: "1px solid var(--line-subtle)" }}
-            >
-              <div className="flex items-center gap-1">
-                <span className="text-[12px]" style={{ color: "var(--text3)" }}>
-                  简中默认:
-                </span>
-                {(
-                  [
-                    { id: "en", label: "英文" },
-                    { id: "zh-Hant", label: "繁体" },
-                    { id: "both", label: "双栏" },
-                  ] as { id: SimplifiedTargetMode; label: string }[]
-                ).map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() =>
-                      persistConfig({
-                        ...config,
-                        routing: { ...config.routing, simplifiedTarget: m.id },
-                      })
-                    }
-                    className="px-1.5 py-0.5 text-[12px] font-medium cursor-pointer"
-                    style={{
-                      borderRadius: "6px",
-                      background:
-                        config.routing.simplifiedTarget === m.id
-                          ? "var(--accent-soft)"
-                          : "transparent",
-                      color:
-                        config.routing.simplifiedTarget === m.id
-                          ? "var(--accent-text)"
-                          : "var(--text2)",
-                    }}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-1">
-                <span className="text-[12px]" style={{ color: "var(--text3)" }}>
-                  引擎:
-                </span>
-                {(
-                  [
-                    { id: "auto_hybrid", label: "混合" },
-                    { id: "google", label: "Google" },
-                    { id: "bing", label: "Bing" },
-                    { id: "ollama", label: "本地AI" },
-                  ] as { id: EngineId; label: string }[]
-                ).map((eng) => (
-                  <button
-                    key={eng.id}
-                    type="button"
-                    onClick={() => {
-                      persistConfig({
-                        ...config,
-                        engines: { ...config.engines, primaryEngine: eng.id },
-                      });
-                      void executeTranslate(sourceText, targetMode, sourceApp);
-                    }}
-                    className="px-1.5 py-0.5 text-[12px] font-medium cursor-pointer"
-                    style={{
-                      borderRadius: "6px",
-                      background:
-                        config.engines.primaryEngine === eng.id
-                          ? "var(--accent-soft)"
-                          : "transparent",
-                      color:
-                        config.engines.primaryEngine === eng.id
-                          ? "var(--accent-text)"
-                          : "var(--text2)",
-                    }}
-                  >
-                    {eng.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Active Replace / Right-Click Undo Strip */}
-        {(replaceStage === "replaced" || statusNote) && (
-          <div
-            className="relative z-10 px-3.5 py-2 flex items-center justify-between gap-2 text-[12px]"
-            style={{
-              background:
-                replaceStage === "replaced" ? "var(--lavender-soft)" : "var(--success-soft)",
-              color: replaceStage === "replaced" ? "var(--lavender)" : "var(--success)",
-              borderBottom: "1px solid var(--line-subtle)",
-            }}
-          >
-            <span className="font-medium truncate">
-              {replaceStage === "replaced"
-                ? config.trigger.undoHotkey
-                  ? `已替换原句 · 按 ${config.trigger.undoHotkey} 撤回`
-                  : config.trigger.rightClickUndoReplace
-                    ? "已替换原句 · 点击鼠标右键即可撤回"
-                    : "已替换原句 · 右击本卡或点击右侧按钮撤回"
-                : statusNote}
-            </span>
-            {replaceStage === "replaced" && (
-              <button
-                type="button"
-                onClick={() => void performUndo()}
-                className="inline-flex items-center gap-1 px-2 py-0.5 text-[12px] font-semibold cursor-pointer shrink-0 transition-opacity hover:opacity-85"
+              {/* Instant Target Switch Pills */}
+              <div
+                className="flex items-center p-0.5 gap-0.5"
                 style={{
                   borderRadius: "var(--r-pill)",
-                  background: "var(--card-solid)",
-                  color: "var(--lavender)",
-                  border: "1px solid var(--line)",
+                  background: "color-mix(in srgb, var(--text) 5.5%, transparent)",
                 }}
               >
-                <Undo2 size={11} />
-                <span>撤回原句</span>
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Optional Source Text Preview */}
-        {config.general.popupShowSource && sourceText && (
-          <div
-            className="relative z-10 px-3.5 py-2 text-[12px] leading-snug line-clamp-2 selectable-text"
-            style={{
-              color: "var(--text3)",
-              background: "color-mix(in srgb, var(--text) 2.6%, transparent)",
-              borderBottom: "1px solid var(--line-subtle)",
-            }}
-          >
-            {sourceText}
-          </div>
-        )}
-
-        {/* Translation Results Area */}
-        <div className="crystal-scroll relative z-10 px-3.5 py-3 max-h-[300px] overflow-y-auto space-y-3">
-          {loading && Object.keys(streamMap).length > 0 ? (
-            Object.entries(streamMap).map(([key, txt]) => (
-              <div key={key} className="space-y-1">
-                <div className="text-[12px]" style={{ color: "var(--accent-text)" }}>
-                  正在输出…
-                </div>
-                <p
-                  className="selectable-text leading-relaxed whitespace-pre-wrap"
-                  style={{
-                    color: "var(--text)",
-                    fontSize: `${config.general.popupFontSize}px`,
-                  }}
-                >
-                  {txt}
-                </p>
-              </div>
-            ))
-          ) : loading ? (
-            <div className="space-y-2 py-1 animate-shimmer-pulse">
-              <div className="h-3.5 w-1/3 rounded" style={{ background: "var(--line)" }} />
-              <div className="h-4 w-11/12 rounded" style={{ background: "var(--line)" }} />
-              <div className="h-4 w-4/5 rounded" style={{ background: "var(--line)" }} />
-            </div>
-          ) : response && response.results.length > 0 ? (
-            response.results.map((item, idx) => (
-              <div
-                key={`${item.engineId}-${item.targetLang}-${idx}`}
-                className={idx > 0 ? "pt-2.5" : ""}
-                style={idx > 0 ? { borderTop: "1px solid var(--line-subtle)" } : undefined}
-              >
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <Tag>{item.targetLabel}</Tag>
-                    <span className="text-[12px] truncate" style={{ color: "var(--text3)" }}>
-                      {item.engineLabel} · {item.latencyMs}ms
-                    </span>
-                  </div>
-
-                  {!item.error && item.translatedText && (
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => void performReplace(sourceText, item.translatedText)}
-                        className="w-6 h-6 flex items-center justify-center cursor-pointer hover:bg-[var(--accent-soft)]"
-                        style={{ borderRadius: "var(--r-pill)", color: "var(--text3)" }}
-                        title="用此条替换原句"
-                      >
-                        <Replace size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSpeak(item.translatedText, item.targetLang)}
-                        className="w-6 h-6 flex items-center justify-center cursor-pointer hover:bg-[var(--accent-soft)]"
-                        style={{ borderRadius: "var(--r-pill)", color: "var(--text3)" }}
-                        title="朗读"
-                      >
-                        <Volume2 size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopy(item.translatedText, idx)}
-                        className="w-6 h-6 flex items-center justify-center cursor-pointer hover:bg-[var(--accent-soft)]"
-                        style={{
-                          borderRadius: "var(--r-pill)",
-                          color: copiedIdx === idx ? "var(--success)" : "var(--text3)",
-                        }}
-                        title="复制此条"
-                      >
-                        {copiedIdx === idx ? <Check size={12} /> : <Copy size={12} />}
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {item.error ? (
-                  <p className="text-[12px]" style={{ color: "var(--danger)" }}>
-                    {item.error}
-                  </p>
-                ) : (
-                  <>
-                    <p
-                      className="selectable-text leading-relaxed whitespace-pre-wrap"
+                {(
+                  [
+                    { id: "auto", label: "智能" },
+                    { id: "en", label: "英" },
+                    { id: "zh-TW", label: "繁" },
+                    { id: "zh-Hans", label: "简" },
+                    { id: "both", label: "双" },
+                  ] as { id: QuickTarget; label: string }[]
+                ).map((pill) => {
+                  const active = targetMode === pill.id;
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => handleQuickTarget(pill.id)}
+                      className="px-1 min-w-[22px] py-0.5 text-[12px] font-medium cursor-pointer transition-all"
                       style={{
-                        color: "var(--text)",
-                        fontSize: `${config.general.popupFontSize}px`,
+                        borderRadius: "calc(var(--r-pill) - 2px)",
+                        background: active ? "var(--thumb)" : "transparent",
+                        color: active ? "var(--accent-text)" : "var(--text2)",
+                        boxShadow: active ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
                       }}
                     >
-                      {item.translatedText}
-                    </p>
-                    {item.phonetic && (
-                      <div className="text-[12px] mt-1 font-mono" style={{ color: "var(--text3)" }}>
-                        / {item.phonetic} /
-                      </div>
-                    )}
-                    {item.dictEntries && item.dictEntries.length > 0 && (
-                      <div className="mt-1.5 space-y-0.5">
-                        {item.dictEntries.map((d) => (
-                          <div key={d.pos} className="text-[12px] flex gap-1.5">
-                            <span
-                              className="font-medium shrink-0"
-                              style={{ color: "var(--accent-text)" }}
-                            >
-                              {d.pos}
-                            </span>
-                            <span style={{ color: "var(--text2)" }}>{d.terms.join("；")}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </>
-                )}
+                      {pill.label}
+                    </button>
+                  );
+                })}
               </div>
-            ))
-          ) : (
-            <div className="py-4 text-center type-caption">等待划词…</div>
-          )}
-        </div>
+            </div>
 
-        {/* Bottom Essential Action Bar (Replace / Right-Click Undo + Speak + Favorite + Open Main + Copy) */}
-        <div
-          className="relative z-10 flex items-center justify-between gap-2 px-3.5 py-2.5"
-          style={{ borderTop: "1px solid var(--line-subtle)" }}
-        >
-          <div className="flex items-center gap-1">
-            {replaceStage === "replaced" ? (
-              <Button
-                size="xs"
-                variant="lavender"
-                icon={<Undo2 size={12.5} />}
-                onClick={() => void performUndo()}
+            {/* Dedicated Drag Spacer */}
+            <div
+              data-tauri-drag-region
+              className="flex-1 self-stretch min-w-[8px] cursor-grab active:cursor-grabbing"
+            />
+
+            {/* Quick Settings + Pin + Close Controls */}
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => setSettingsOpen((v) => !v)}
+                className="w-6 h-6 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)]"
+                style={{
+                  borderRadius: "var(--r-pill)",
+                  color: settingsOpen ? "var(--accent-text)" : "var(--text3)",
+                  background: settingsOpen ? "var(--accent-soft)" : "transparent",
+                }}
+                title="悬浮窗快捷设置开关"
+                aria-label="悬浮窗快捷设置"
               >
-                撤回原句{config.trigger.undoHotkey && ` (${config.trigger.undoHotkey})`}
-              </Button>
-            ) : (
-              <Button
-                size="xs"
-                variant="secondary"
-                disabled={!primaryResult}
-                icon={<Replace size={12.5} />}
-                onClick={() =>
-                  primaryResult && void performReplace(sourceText, primaryResult.translatedText)
-                }
+                <Settings2 size={12.5} />
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => void handleTogglePin()}
+                className="w-6 h-6 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)]"
+                style={{
+                  borderRadius: "var(--r-pill)",
+                  color: pinned ? "var(--accent-text)" : "var(--text3)",
+                  background: pinned ? "var(--accent-soft)" : "transparent",
+                }}
+                title={pinned ? "取消钉住" : "钉住译卡"}
+                aria-label={pinned ? "取消钉住" : "钉住译卡"}
               >
-                替换原句
-              </Button>
-            )}
-
-            <button
-              type="button"
-              disabled={!primaryResult}
-              onClick={() =>
-                primaryResult &&
-                handleSpeak(primaryResult.translatedText, primaryResult.targetLang)
-              }
-              className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-40"
-              style={{ borderRadius: "var(--r-pill)", color: "var(--text2)" }}
-              title="朗读主译文"
-            >
-              <Volume2 size={13} />
-            </button>
-
-            <button
-              type="button"
-              disabled={!response?.historyId}
-              onClick={() => void handleFavorite()}
-              className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-40"
-              style={{
-                borderRadius: "var(--r-pill)",
-                color: favorited ? "var(--warning)" : "var(--text2)",
-              }}
-              title={favorited ? "取消收藏" : "收藏此译文"}
-            >
-              <Star size={13} fill={favorited ? "currentColor" : "none"} />
-            </button>
-
-            <button
-              type="button"
-              disabled={!sourceText}
-              onClick={() => {
-                if (isTauriRuntime()) void openMainWithText(sourceText);
-              }}
-              className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-40"
-              style={{ borderRadius: "var(--r-pill)", color: "var(--text2)" }}
-              title="在主控台展开"
-            >
-              <Maximize2 size={12.5} />
-            </button>
+                {pinned ? <Pin size={12.5} /> : <PinOff size={12.5} />}
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => void handleClosePopup()}
+                className="w-6 h-6 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                style={{ borderRadius: "var(--r-pill)", color: "var(--text3)" }}
+                title="关闭 (Esc)"
+                aria-label="关闭译卡"
+              >
+                <X size={13} />
+              </button>
+            </div>
           </div>
 
-          <Button
-            size="xs"
-            variant="primary"
-            disabled={!primaryResult}
-            icon={copiedIdx === 0 ? <Check size={12.5} /> : <Copy size={12.5} />}
-            onClick={() => primaryResult && void handleCopy(primaryResult.translatedText, 0)}
+          {/* Inline Popup Quick Settings Drawer */}
+          {settingsOpen && (
+            <div
+              className="relative z-10 px-3.5 py-2.5 space-y-2 animate-card-in"
+              style={{
+                background: "color-mix(in srgb, var(--bg-subtle) 78%, transparent)",
+                borderBottom: "1px solid var(--line)",
+              }}
+            >
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="font-medium" style={{ color: "var(--text)" }}>
+                  全局划词翻译
+                </span>
+                <Switch
+                  size="sm"
+                  checked={config.trigger.enabled}
+                  onChange={(enabled) => {
+                    const next = { ...config, trigger: { ...config.trigger, enabled } };
+                    setConfig(next);
+                    if (isTauriRuntime()) void setGlobalEnabled(enabled);
+                  }}
+                  ariaLabel="全局划词翻译"
+                />
+              </div>
+
+              <div className="flex items-center justify-between text-[12px]">
+                <span style={{ color: "var(--text2)" }}>划词后直接替换，不弹卡片</span>
+                <Switch
+                  size="sm"
+                  checked={config.trigger.directReplace}
+                  onChange={(directReplace) =>
+                    persistConfig({
+                      ...config,
+                      trigger: { ...config.trigger, directReplace },
+                    })
+                  }
+                  ariaLabel="划词后直接替换，不弹卡片"
+                />
+              </div>
+
+              <div className="flex items-center justify-between text-[12px]">
+                <span style={{ color: "var(--text2)" }}>替换后右键一键撤回原句</span>
+                <Switch
+                  size="sm"
+                  checked={config.trigger.rightClickUndoReplace}
+                  onChange={(rightClickUndoReplace) =>
+                    persistConfig({
+                      ...config,
+                      trigger: { ...config.trigger, rightClickUndoReplace },
+                    })
+                  }
+                  ariaLabel="替换后右键一键撤回原句"
+                />
+              </div>
+
+              <div className="flex items-center justify-between text-[12px]">
+                <span style={{ color: "var(--text2)" }}>显示原文</span>
+                <Switch
+                  size="sm"
+                  checked={config.general.popupShowSource}
+                  onChange={(popupShowSource) =>
+                    persistConfig({
+                      ...config,
+                      general: { ...config.general, popupShowSource },
+                    })
+                  }
+                  ariaLabel="显示原文"
+                />
+              </div>
+
+              <div className="flex items-center justify-between text-[12px]">
+                <span style={{ color: "var(--text2)" }}>点击外面自动收起</span>
+                <Switch
+                  size="sm"
+                  checked={config.general.popupAutoHideOnBlur}
+                  onChange={(popupAutoHideOnBlur) =>
+                    persistConfig({
+                      ...config,
+                      general: { ...config.general, popupAutoHideOnBlur },
+                    })
+                  }
+                  ariaLabel="点击外面自动收起"
+                />
+              </div>
+
+              {/* Quick Default Target & Engine Switch */}
+              <div
+                className="pt-2 flex flex-wrap items-center justify-between gap-2"
+                style={{ borderTop: "1px solid var(--line-subtle)" }}
+              >
+                <div className="flex items-center gap-1">
+                  <span className="text-[12px]" style={{ color: "var(--text3)" }}>
+                    简中默认:
+                  </span>
+                  {(
+                    [
+                      { id: "en", label: "英文" },
+                      { id: "zh-Hant", label: "繁体" },
+                      { id: "both", label: "双栏" },
+                    ] as { id: SimplifiedTargetMode; label: string }[]
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() =>
+                        persistConfig({
+                          ...config,
+                          routing: { ...config.routing, simplifiedTarget: m.id },
+                        })
+                      }
+                      className="px-1.5 py-0.5 text-[12px] font-medium cursor-pointer"
+                      style={{
+                        borderRadius: "6px",
+                        background:
+                          config.routing.simplifiedTarget === m.id
+                            ? "var(--accent-soft)"
+                            : "transparent",
+                        color:
+                          config.routing.simplifiedTarget === m.id
+                            ? "var(--accent-text)"
+                            : "var(--text2)",
+                      }}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <span className="text-[12px]" style={{ color: "var(--text3)" }}>
+                    引擎:
+                  </span>
+                  {(
+                    [
+                      { id: "auto_hybrid", label: "混合" },
+                      { id: "google", label: "Google" },
+                      { id: "bing", label: "Bing" },
+                      { id: "ollama", label: "本地AI" },
+                    ] as { id: EngineId; label: string }[]
+                  ).map((eng) => (
+                    <button
+                      key={eng.id}
+                      type="button"
+                      onClick={() => {
+                        persistConfig({
+                          ...config,
+                          engines: { ...config.engines, primaryEngine: eng.id },
+                        });
+                        void executeTranslate(sourceText, targetMode, sourceApp);
+                      }}
+                      className="px-1.5 py-0.5 text-[12px] font-medium cursor-pointer"
+                      style={{
+                        borderRadius: "6px",
+                        background:
+                          config.engines.primaryEngine === eng.id
+                            ? "var(--accent-soft)"
+                            : "transparent",
+                        color:
+                          config.engines.primaryEngine === eng.id
+                            ? "var(--accent-text)"
+                            : "var(--text2)",
+                      }}
+                    >
+                      {eng.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Active Replace / Right-Click Undo Strip */}
+          {(replaceStage === "replaced" || statusNote) && (
+            <div
+              className="relative z-10 px-3.5 py-2 flex items-center justify-between gap-2 text-[12px]"
+              style={{
+                background:
+                  replaceStage === "replaced" ? "var(--lavender-soft)" : "var(--success-soft)",
+                color: replaceStage === "replaced" ? "var(--lavender)" : "var(--success)",
+                borderBottom: "1px solid var(--line-subtle)",
+              }}
+            >
+              <span className="font-medium truncate">
+                {replaceStage === "replaced"
+                  ? config.trigger.undoHotkey
+                    ? `已替换原句 · 按 ${config.trigger.undoHotkey} 撤回`
+                    : config.trigger.rightClickUndoReplace
+                      ? "已替换原句 · 点击鼠标右键即可撤回"
+                      : "已替换原句 · 右击本卡或点击右侧按钮撤回"
+                  : statusNote}
+              </span>
+              {replaceStage === "replaced" && (
+                <button
+                  type="button"
+                  onClick={() => void performUndo()}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[12px] font-semibold cursor-pointer shrink-0 transition-opacity hover:opacity-85"
+                  style={{
+                    borderRadius: "var(--r-pill)",
+                    background: "var(--card-solid)",
+                    color: "var(--lavender)",
+                    border: "1px solid var(--line)",
+                  }}
+                >
+                  <Undo2 size={11} />
+                  <span>撤回原句</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Optional Source Text Preview */}
+          {config.general.popupShowSource && sourceText && (
+            <div
+              className="relative z-10 px-3.5 py-2 text-[12px] leading-snug line-clamp-2 selectable-text"
+              style={{
+                color: "var(--text3)",
+                background: "color-mix(in srgb, var(--text) 2.6%, transparent)",
+                borderBottom: "1px solid var(--line-subtle)",
+              }}
+            >
+              {sourceText}
+            </div>
+          )}
+
+          {/* Translation Results Area */}
+          <div className="crystal-scroll relative z-10 px-3.5 py-3 max-h-[300px] overflow-y-auto space-y-3">
+            {loading && Object.keys(streamMap).length > 0 ? (
+              Object.entries(streamMap).map(([key, txt]) => (
+                <div key={key} className="space-y-1">
+                  <div className="text-[12px]" style={{ color: "var(--accent-text)" }}>
+                    正在输出…
+                  </div>
+                  <p
+                    className="selectable-text leading-relaxed whitespace-pre-wrap"
+                    style={{
+                      color: "var(--text)",
+                      fontSize: `${config.general.popupFontSize}px`,
+                    }}
+                  >
+                    {txt}
+                  </p>
+                </div>
+              ))
+            ) : loading ? (
+              <div className="space-y-2 py-1 animate-shimmer-pulse">
+                <div className="h-3.5 w-1/3 rounded" style={{ background: "var(--line)" }} />
+                <div className="h-4 w-11/12 rounded" style={{ background: "var(--line)" }} />
+                <div className="h-4 w-4/5 rounded" style={{ background: "var(--line)" }} />
+              </div>
+            ) : response && response.results.length > 0 ? (
+              response.results.map((item, idx) => (
+                <div
+                  key={`${item.engineId}-${item.targetLang}-${idx}`}
+                  className={idx > 0 ? "pt-2.5" : ""}
+                  style={idx > 0 ? { borderTop: "1px solid var(--line-subtle)" } : undefined}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Tag>{item.targetLabel}</Tag>
+                      <span className="text-[12px] truncate" style={{ color: "var(--text3)" }}>
+                        {item.engineLabel} · {item.latencyMs}ms
+                      </span>
+                    </div>
+
+                    {!item.error && item.translatedText && (
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void performReplace(sourceText, item.translatedText)}
+                          className="w-6 h-6 flex items-center justify-center cursor-pointer hover:bg-[var(--accent-soft)]"
+                          style={{ borderRadius: "var(--r-pill)", color: "var(--text3)" }}
+                          title="用此条替换原句"
+                        >
+                          <Replace size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSpeak(item.translatedText, item.targetLang)}
+                          className="w-6 h-6 flex items-center justify-center cursor-pointer hover:bg-[var(--accent-soft)]"
+                          style={{ borderRadius: "var(--r-pill)", color: "var(--text3)" }}
+                          title="朗读"
+                        >
+                          <Volume2 size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(item.translatedText, idx)}
+                          className="w-6 h-6 flex items-center justify-center cursor-pointer hover:bg-[var(--accent-soft)]"
+                          style={{
+                            borderRadius: "var(--r-pill)",
+                            color: copiedIdx === idx ? "var(--success)" : "var(--text3)",
+                          }}
+                          title="复制此条"
+                        >
+                          {copiedIdx === idx ? <Check size={12} /> : <Copy size={12} />}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {item.error ? (
+                    <p className="text-[12px]" style={{ color: "var(--danger)" }}>
+                      {item.error}
+                    </p>
+                  ) : (
+                    <>
+                      <p
+                        className="selectable-text leading-relaxed whitespace-pre-wrap"
+                        style={{
+                          color: "var(--text)",
+                          fontSize: `${config.general.popupFontSize}px`,
+                        }}
+                      >
+                        {item.translatedText}
+                      </p>
+                      {item.phonetic && (
+                        <div className="text-[12px] mt-1 font-mono" style={{ color: "var(--text3)" }}>
+                          / {item.phonetic} /
+                        </div>
+                      )}
+                      {item.dictEntries && item.dictEntries.length > 0 && (
+                        <div className="mt-1.5 space-y-0.5">
+                          {item.dictEntries.map((d) => (
+                            <div key={d.pos} className="text-[12px] flex gap-1.5">
+                              <span
+                                className="font-medium shrink-0"
+                                style={{ color: "var(--accent-text)" }}
+                              >
+                                {d.pos}
+                              </span>
+                              <span style={{ color: "var(--text2)" }}>{d.terms.join("；")}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              ))
+            ) : (
+              <div className="py-4 text-center type-caption">等待划词…</div>
+            )}
+          </div>
+
+          {/* Bottom Essential Action Bar (Replace / Right-Click Undo + Speak + Favorite + Open Main + Copy) */}
+          <div
+            className="relative z-10 flex items-center justify-between gap-2 px-3.5 py-2.5"
+            style={{ borderTop: "1px solid var(--line-subtle)" }}
           >
-            {copiedIdx === 0 ? "已复制" : "复制译文"}
-          </Button>
+            <div className="flex items-center gap-1">
+              {replaceStage === "replaced" ? (
+                <Button
+                  size="xs"
+                  variant="lavender"
+                  icon={<Undo2 size={12.5} />}
+                  onClick={() => void performUndo()}
+                >
+                  撤回原句{config.trigger.undoHotkey && ` (${config.trigger.undoHotkey})`}
+                </Button>
+              ) : (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={!primaryResult}
+                  icon={<Replace size={12.5} />}
+                  onClick={() =>
+                    primaryResult && void performReplace(sourceText, primaryResult.translatedText)
+                  }
+                >
+                  替换原句
+                </Button>
+              )}
+
+              <button
+                type="button"
+                disabled={!primaryResult}
+                onClick={() =>
+                  primaryResult &&
+                  handleSpeak(primaryResult.translatedText, primaryResult.targetLang)
+                }
+                className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-40"
+                style={{ borderRadius: "var(--r-pill)", color: "var(--text2)" }}
+                title="朗读主译文"
+              >
+                <Volume2 size={13} />
+              </button>
+
+              <button
+                type="button"
+                disabled={!response?.historyId}
+                onClick={() => void handleFavorite()}
+                className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-40"
+                style={{
+                  borderRadius: "var(--r-pill)",
+                  color: favorited ? "var(--warning)" : "var(--text2)",
+                }}
+                title={favorited ? "取消收藏" : "收藏此译文"}
+              >
+                <Star size={13} fill={favorited ? "currentColor" : "none"} />
+              </button>
+
+              <button
+                type="button"
+                disabled={!sourceText}
+                onClick={() => {
+                  if (isTauriRuntime()) void openMainWithText(sourceText);
+                }}
+                className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-40"
+                style={{ borderRadius: "var(--r-pill)", color: "var(--text2)" }}
+                title="在主控台展开"
+              >
+                <Maximize2 size={12.5} />
+              </button>
+            </div>
+
+            <Button
+              size="xs"
+              variant="primary"
+              disabled={!primaryResult}
+              icon={copiedIdx === 0 ? <Check size={12.5} /> : <Copy size={12.5} />}
+              onClick={() => primaryResult && void handleCopy(primaryResult.translatedText, 0)}
+            >
+              {copiedIdx === 0 ? "已复制" : "复制译文"}
+            </Button>
+          </div>
         </div>
+        <WaitingLight active={loading} radius="var(--r-card)" appearance={config.appearance} />
       </div>
     </div>
   );

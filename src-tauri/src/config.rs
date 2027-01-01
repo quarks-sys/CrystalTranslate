@@ -12,6 +12,10 @@ pub struct AppearanceConfig {
     /// What `mode` currently resolves to, kept up to date by the main window
     pub dark_mode: bool,
     pub sidebar_collapsed: bool,
+    /// Light around the border while a translation is awaited
+    pub waiting_light: bool,
+    /// "colorful" or one color as "#rrggbb"
+    pub waiting_light_color: String,
 }
 
 impl Default for AppearanceConfig {
@@ -20,6 +24,8 @@ impl Default for AppearanceConfig {
             mode: "system".into(),
             dark_mode: false,
             sidebar_collapsed: false,
+            waiting_light: true,
+            waiting_light_color: "colorful".into(),
         }
     }
 }
