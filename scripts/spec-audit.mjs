@@ -1,5 +1,5 @@
 /**
- * Static UI check for the rules in CLAUDE.md section 3
+ * Static UI check for the interface rules in CLAUDE.md
  * Checks:
  * 1. Zero font-black (900) usage across src/
  * 2. Zero colored system Emoji in non-comment UI source
