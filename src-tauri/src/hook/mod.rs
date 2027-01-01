@@ -394,7 +394,9 @@ unsafe extern "system" fn keyboard_hook_proc(
                         ),
                     };
 
-                    let was_held = held.swap(is_down, Ordering::SeqCst);
+                    // After a missed release our record is stale, and this is a new press, not a repeat
+                    let was_held = still_held(held, || is_physically_down(key));
+                    held.store(is_down, Ordering::SeqCst);
                     if is_down && !was_held {
                         TAP.trigger_down(now_ms(), mods);
                     }
