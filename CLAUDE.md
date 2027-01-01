@@ -59,10 +59,10 @@ npx.cmd tsc --noEmit
 node scripts/spec-audit.mjs
 cd src-tauri && cargo test --lib
 ```
-With real keys, in a window of its own, about 3 minutes. It waits until the computer is idle:
+With real keys and the real pages, in a window of its own, about 4 minutes. It waits until the computer is idle:
 ```bash
 npx.cmd tauri build --debug --no-bundle
-python scripts/e2e/run.py            # or only: keys light faults card model
+python scripts/e2e/run.py            # or only: keys light faults card pages model
 ```
 Do not test in Edge: a new profile signs in to the owner's Microsoft account.
 

@@ -338,25 +338,47 @@ class FakeModel(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
-        if FakeModel.mode == "wrong key":
-            self.send_response(401)
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        refused = {"wrong key": 401, "no temperature": 400 if "temperature" in asked else 0}.get(FakeModel.mode)
+        if refused:
+            self.send_response(refused)
             self.send_header("Content-Length", "15")
             self.end_headers()
             self.wfile.write(b"bad key: secret")
+            return
+        if FakeModel.mode == "slow":
+            time.sleep(1.5)
+            answer = {"choices": [{"message": {"content": "A sentence"}, "finish_reason": "stop"}]}
+            raw = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
             return
         self.send_response(200)
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         words = ["<think>想一想", "</think>", "我不在", "辦公室", "。Done"]
+        if FakeModel.mode == "two lines":
+            words = ["one\n", "two"]
         events = [{"choices": [{"delta": {"content": w}}]} for w in words]
         reason = "length" if FakeModel.mode == "cut off" else "stop"
-        events.append({"choices": [{"delta": {}, "finish_reason": reason}]})
+        if FakeModel.mode == "error halfway":
+            events.append({"error": {"message": "overloaded"}})
+        elif FakeModel.mode != "ends halfway":
+            events.append({"choices": [{"delta": {}, "finish_reason": reason}]})
         raw = "".join(f"data: {json.dumps(e, ensure_ascii=False)}\n\n" for e in events).encode()
         for i in range(0, len(raw), 7):
             piece = raw[i : i + 7]
             self.wfile.write(b"%x\r\n" % len(piece) + piece + b"\r\n")
         self.wfile.write(b"0\r\n\r\n")
+
+
+def serve_model():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
+    server.handle_error = lambda *_: None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}/v1"
 
 
 def is_free(modifiers, code):
@@ -376,10 +398,7 @@ def faults():
     say("[shortcut] used by another program: Alt+Q" in log(), "a taken shortcut is noticed")
     user32.UnregisterHotKey(None, 78)
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
-    server.handle_error = lambda *_: None
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    address = f"http://127.0.0.1:{server.server_port}/v1"
+    address = serve_model()
 
     def use_model(mode):
         FakeModel.mode = mode
@@ -390,9 +409,16 @@ def faults():
     after = translate()
     say(after == "我不在辦公室。Done", "an AI answer has no broken characters and no thinking", after)
     undo()
-    for mode in ("cut off", "wrong key"):
+    use_model("no temperature")
+    say(translate() == "我不在辦公室。Done", "a model that refuses a temperature works too")
+    undo()
+    use_model("two lines")
+    after = translate()
+    say(after == "one\r\ntwo", "a classic text box keeps the lines apart", repr(after))
+    undo()
+    for mode in ("cut off", "error halfway", "ends halfway", "wrong key"):
         use_model(mode)
-        say(translate(3) is None and text() == SOURCE, f"{mode}: the text stays")
+        say(translate(2) is None and text() == SOURCE, f"{mode}: the text stays")
     say("secret" not in log() and "办公室" not in log(), "the log holds neither the key nor the text")
 
     settings(lambda c: c["engines"].update(primaryEngine="auto_hybrid"))
@@ -441,11 +467,33 @@ def card():
     tap(ord("Q"), ALT)
     time.sleep(3.5)
     shown = card_text()
-    say("office" in shown and text() == SOURCE, "the card shows the translation and leaves the text alone")
+    # "office" may be a term of the glossary by now
+    say("tomorrow" in shown and text() == SOURCE, "the card shows the translation and leaves the text alone", shown)
     print("      memory with the card:", memory())
     tap(ESC)
     time.sleep(0.6)
     say(not card_text(), "Esc closes it")
+
+
+def pages():
+    FakeModel.mode = "slow"
+    address = serve_model()
+    model = {"baseUrl": address, "apiKey": "key", "model": "m", "stream": False}
+    settings(lambda c: (c["engines"].update(primaryEngine="openai"), c["engines"]["openai"].update(model)))
+    stop_program()
+    database = sqlite3.connect(DATA / "crystal.db")
+    row = "INSERT INTO history VALUES (?, '原文', 'text', 'zh-Hans', 'en', 'e2e', '', 0, ?)"
+    database.executemany(row, [(f"e2e-{i}", i) for i in range(300)])
+    database.commit()
+    database.close()
+    start_program(WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9333")
+    subprocess.run([str(EXE)])  # a second start opens the window of the first
+    command = ["node", str(HERE / "pages.mjs"), "9333", str(DATA)]
+    done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=70)
+    for line in done.stdout.splitlines():
+        say(line.startswith("ok"), line[6:])
+    if done.returncode:
+        say(False, "the pages", done.stderr[-400:])
 
 
 def model():
@@ -474,8 +522,8 @@ def wait_until_idle(seconds, give_up):
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    groups = {"keys": keys, "light": light, "faults": faults, "card": card, "model": model}
-    chosen = sys.argv[1:] or ["keys", "light", "faults", "card"]
+    groups = {"keys": keys, "light": light, "faults": faults, "card": card, "pages": pages, "model": model}
+    chosen = sys.argv[1:] or ["keys", "light", "faults", "card", "pages"]
     if DATA.exists():
         raise SystemExit(f"{DATA} exists. Look what is in it before you remove it.")
     LOG.unlink(missing_ok=True)
