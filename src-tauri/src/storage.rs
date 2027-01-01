@@ -54,6 +54,8 @@ pub struct CachedTranslation {
 
 /// Oldest entries are dropped beyond this many
 const MAX_DISK_CACHE: usize = 5000;
+/// Longer texts are rarely translated twice and would let the file grow past about 50 MB
+const MAX_DISK_CACHE_CHARS: usize = 1000;
 
 pub struct Storage {
     conn: Mutex<Connection>,
@@ -129,6 +131,8 @@ impl Storage {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            -- Overwrite deleted texts instead of leaving them readable in the file
+            PRAGMA secure_delete = ON;
             CREATE TABLE IF NOT EXISTS history (
                 id TEXT PRIMARY KEY,
                 source_text TEXT NOT NULL,
@@ -206,7 +210,7 @@ impl Storage {
 
     /// `on_disk` keeps the entry after a restart. It is off when the user does not save history.
     pub fn cache_put(&self, key: String, source: &str, val: CachedTranslation, on_disk: bool) {
-        if on_disk {
+        if on_disk && source.chars().count() <= MAX_DISK_CACHE_CHARS {
             let conn = self.conn.lock();
             let _ = conn.execute(
                 "INSERT OR REPLACE INTO translation_cache VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -231,7 +235,14 @@ impl Storage {
 
     pub fn clear_cache(&self) {
         self.cache.lock().clear();
-        let _ = self.conn.lock().execute("DELETE FROM translation_cache", []);
+        let conn = self.conn.lock();
+        let _ = conn.execute("DELETE FROM translation_cache", []);
+        Self::compact(&conn);
+    }
+
+    /// Give freed space back and empty the write-ahead log, which also holds deleted texts
+    fn compact(conn: &Connection) {
+        let _ = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
     }
 
     pub fn insert_history(
@@ -349,6 +360,7 @@ impl Storage {
         .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM history WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(())
     }
 
@@ -362,6 +374,7 @@ impl Storage {
             conn.execute("DELETE FROM history", [])
                 .map_err(|e| e.to_string())?;
         }
+        Self::compact(&conn);
         Ok(())
     }
 
@@ -539,6 +552,64 @@ mod tests {
         let (s, message) = Storage::open_or_recover(&dir.join("missing"), false);
         assert!(message.unwrap().contains("照常"));
         s.insert_history("你好", "Hello", "zh-Hans", "en", "test", "", 500).unwrap();
+    }
+
+    #[test]
+    fn deleted_texts_leave_the_disk() {
+        let dir = std::env::temp_dir().join(format!("crystal-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Storage::open(&dir, false).unwrap();
+        let on_disk = |needle: &str| {
+            std::fs::read_dir(&dir).unwrap().flatten().any(|f| {
+                let bytes = std::fs::read(f.path()).unwrap_or_default();
+                bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+            })
+        };
+        let size = || std::fs::metadata(dir.join("crystal.db")).unwrap().len();
+        let add = |text: &str| {
+            s.cache_put(text.into(), text, entry("x"), true);
+            s.insert_history(text, "x", "zh-Hans", "en", "test", "", 5000).unwrap()
+        };
+
+        let id = add("单条删除的秘密");
+        assert!(on_disk("单条删除的秘密"));
+        s.delete_history(&id).unwrap();
+        assert!(!on_disk("单条删除的秘密"));
+
+        for i in 0..300 {
+            add(&format!("清空的秘密{i}{}", "长".repeat(300)));
+        }
+        s.clear_history(true).unwrap();
+        assert!(!on_disk("清空的秘密"));
+        assert!(size() < 100_000, "the file must shrink, it has {} bytes", size());
+
+        let long = format!("很长的秘密{}", "长".repeat(MAX_DISK_CACHE_CHARS));
+        s.cache_put("long".into(), &long, entry("x"), true);
+        assert!(s.cache_get("long").is_some());
+        assert!(!on_disk("很长的秘密"));
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn disk_cache_drops_the_oldest_entries() {
+        let dir = std::env::temp_dir().join(format!("crystal-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Storage::open(&dir, false).unwrap();
+        s.conn.lock().execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {MAX_DISK_CACHE})
+             INSERT INTO translation_cache SELECT 'k' || i, 's', 't', 'e', NULL, NULL, i FROM n"
+        )).unwrap();
+        s.cache_get("k1").unwrap(); // used again, so no longer the oldest
+        s.cache_put("new".into(), "s", entry("x"), true);
+        assert_eq!(s.stats().unwrap().cache_entries, MAX_DISK_CACHE);
+        let has = |key: &str| {
+            let sql = "SELECT COUNT(*) FROM translation_cache WHERE key = ?1";
+            s.conn.lock().query_row(sql, params![key], |r| r.get::<_, i64>(0)).unwrap() == 1
+        };
+        assert!(has("k1") && has("new") && !has("k2"));
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
