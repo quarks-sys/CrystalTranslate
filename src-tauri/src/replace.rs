@@ -93,11 +93,11 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
         true,
     )
     .await;
-    let translated = response
+    let (translated, engine) = response
         .results
         .iter()
         .find(|r| r.error.is_none() && !r.translated_text.trim().is_empty())
-        .map(|r| r.translated_text.trim().to_string())
+        .map(|r| (r.translated_text.trim().to_string(), r.engine_label.clone()))
         .ok_or_else(|| {
             let reason = response.results.iter().find_map(|r| r.error.clone());
             format!("翻译失败，原文没有改动。{}", reason.unwrap_or_default())
@@ -125,7 +125,7 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
     arm_undo(cfg.trigger.right_click_undo_window_secs, window.hwnd);
     blocking(move || clipboard::paste_text(&replacement, keep)).await?;
     Ok(format!(
-        "replaced in {}: copy {copied_ms} ms, translate {} ms",
+        "replaced in {}: copy {copied_ms} ms, translate {} ms ({engine})",
         window.process_name,
         translated_ms - copied_ms
     ))

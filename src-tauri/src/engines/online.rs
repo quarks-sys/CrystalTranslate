@@ -4,6 +4,7 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use reqwest::{Client, Proxy};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 #[derive(Clone)]
@@ -14,6 +15,13 @@ struct BingWebSession {
     token: String,
     fetched_at: Instant,
 }
+
+/// Reusing a client keeps its connections open, which saves a proxy and TLS handshake per request
+static CLIENTS: Lazy<Mutex<HashMap<String, Client>>> = Lazy::new(Default::default);
+
+/// After Google rate-limits the GTX channel, asking again only delays the user
+const GTX_PAUSE: Duration = Duration::from_secs(600);
+static GTX_LIMITED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 static BING_SESSION_CACHE: Lazy<Mutex<Option<BingWebSession>>> = Lazy::new(|| Mutex::new(None));
 
@@ -39,38 +47,43 @@ fn build_http_client_with_force_direct(
     timeout_secs: u64,
     force_direct: bool,
 ) -> Result<Client, String> {
+    let proxy_url = match cfg.proxy_mode.as_str() {
+        _ if force_direct => None,
+        "none" => None,
+        "custom" => Some(cfg.custom_proxy_url.trim().to_string()).filter(|u| !u.is_empty()),
+        _ => detect_windows_system_proxy(),
+    };
+    let key = format!("{timeout_secs}|{}", proxy_url.as_deref().unwrap_or("direct"));
+    if let Some(client) = CLIENTS.lock().get(&key) {
+        return Ok(client.clone());
+    }
+
     let mut builder = Client::builder()
+        .pool_idle_timeout(Duration::from_secs(300))
+        .tcp_keepalive(Duration::from_secs(30))
         .timeout(Duration::from_secs(timeout_secs))
         .connect_timeout(Duration::from_secs(5))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36");
 
-    if force_direct {
-        builder = builder.no_proxy();
-    } else {
-        match cfg.proxy_mode.as_str() {
-            "none" => {
-                builder = builder.no_proxy();
-            }
-            "custom" => {
-                let url = cfg.custom_proxy_url.trim();
-                if !url.is_empty() {
-                    let proxy = Proxy::all(url).map_err(|e| format!("代理地址无效: {e}"))?;
-                    builder = builder.proxy(proxy);
-                }
-            }
-            _ => {
-                if let Some(sys_proxy) = detect_windows_system_proxy() {
-                    if let Ok(proxy) = Proxy::all(&sys_proxy) {
-                        builder = builder.proxy(proxy);
-                    }
-                }
-            }
-        }
-    }
+    builder = match &proxy_url {
+        Some(url) => match Proxy::all(url) {
+            Ok(proxy) => builder.proxy(proxy),
+            Err(e) if cfg.proxy_mode == "custom" => return Err(format!("代理地址无效: {e}")),
+            Err(_) => builder,
+        },
+        None if force_direct || cfg.proxy_mode == "none" => builder.no_proxy(),
+        None => builder,
+    };
 
-    builder
+    let client = builder
         .build()
-        .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))
+        .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
+    let mut clients = CLIENTS.lock();
+    if clients.len() >= 8 {
+        clients.clear(); // the proxy address changed many times
+    }
+    clients.insert(key, client.clone());
+    Ok(client)
 }
 
 pub fn has_active_proxy(cfg: &EnginesConfig) -> bool {
@@ -215,7 +228,13 @@ pub async fn translate_google(
     text: &str,
     target_code: &str,
 ) -> Result<OnlineOutput, String> {
-    match translate_google_gtx(client, text, target_code).await {
+    let limited = GTX_LIMITED_AT.lock().is_some_and(|t| t.elapsed() < GTX_PAUSE);
+    let gtx = if limited {
+        Err("Google GTX 限流中，已跳过".to_string())
+    } else {
+        translate_google_gtx(client, text, target_code).await
+    };
+    match gtx {
         Ok(out) => Ok(out),
         Err(gtx_err) => match translate_google_clients5(client, text, target_code).await {
             Ok(out) => Ok(out),
@@ -243,6 +262,9 @@ async fn translate_google_gtx(
         .map_err(|e| format!("Google GTX 连接失败: {e}"))?;
 
     if !resp.status().is_success() {
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            *GTX_LIMITED_AT.lock() = Some(Instant::now());
+        }
         return Err(format!("Google GTX 返回 {}", resp.status()));
     }
 
