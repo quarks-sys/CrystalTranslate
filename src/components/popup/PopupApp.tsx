@@ -116,6 +116,7 @@ export const PopupApp: React.FC = () => {
       if (!clean) return;
       const request = ++latestRequest.current;
       setLoading(true);
+      setResponse(null); // or the buttons would still use the previous translation
       setStreamMap({});
       setFavorited(false);
       setReplaceStage("idle");

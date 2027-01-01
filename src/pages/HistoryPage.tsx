@@ -48,7 +48,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
       const list = await getHistory({
         query,
         favoritesOnly: filter === "fav",
-        limit: 200,
+        limit: 5000, // everything that is kept, favorites included
       });
       setItems(list);
     } catch (e) {

@@ -2,7 +2,7 @@
 
 use crate::capture::{self, clipboard, uia};
 use crate::engines::{run_translation, Request};
-use crate::hook::{arm_undo, input_count};
+use crate::hook::{arm_undo, disarm_undo, input_count};
 use crate::lang::{detect_language, router::direct_target};
 use crate::light::Light;
 use crate::{emit_practice, AppState, LastReplaceRecord};
@@ -140,7 +140,7 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
     let moved_on = input_count() != inputs || capture::get_foreground_info().hwnd != window.hwnd;
     if moved_on || capture::is_terminal(&window.process_name) {
         let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-        cb.set_text(translated).map_err(|e| e.to_string())?;
+        cb.set_text(clipboard::windows_lines(&translated)).map_err(|e| e.to_string())?;
         return Err("译文已复制，按 Ctrl+V 粘贴（没有直接替换，以免改错地方）".into());
     }
 
@@ -152,7 +152,12 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
     });
     // Armed before pasting: the user may press undo while the clipboard is still being restored
     arm_undo(cfg.trigger.right_click_undo_window_secs, window.hwnd);
-    blocking(move || clipboard::paste_text(&replacement, keep)).await?;
+    if let Err(message) = blocking(move || clipboard::paste_text(&replacement, keep)).await {
+        // Nothing was replaced, so undoing would take back something the user did
+        disarm_undo();
+        *state.last_replace.write() = None;
+        return Err(message);
+    }
     if window.is_self {
         emit_practice(app, "done", "");
     }

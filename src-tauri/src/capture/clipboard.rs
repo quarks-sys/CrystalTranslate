@@ -157,8 +157,13 @@ mod native {
         }
     }
 
+    /// Classic text boxes show a lone line feed as nothing, and AI models answer with those
+    pub fn windows_lines(text: &str) -> String {
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    }
+
     fn write_text(text: &str) -> Result<(), String> {
-        let bytes: Vec<u8> = text
+        let bytes: Vec<u8> = windows_lines(text)
             .encode_utf16()
             .chain([0])
             .flat_map(u16::to_le_bytes)
@@ -283,14 +288,22 @@ mod native {
     pub fn paste_text(text: &str, keep_clipboard: bool) -> Result<(), String> {
         settle_modifiers(Duration::from_millis(300))?;
         let before = if keep_clipboard { Some(snapshot_or_kept()?) } else { None };
-        write_text(text)?;
+        if let Err(e) = write_text(text) {
+            if let Some(before) = &before {
+                let _ = restore(before);
+            }
+            return Err(e);
+        }
         let sequence = unsafe { GetClipboardSequenceNumber() };
         let pasted = press_ctrl(VK_V, KEYBD_EVENT_FLAGS(0));
         if let Some(before) = before {
             std::thread::sleep(PASTE_SETTLE);
             // Leave it alone if something new was copied meanwhile
             if unsafe { GetClipboardSequenceNumber() } == sequence {
-                restore(&before)?;
+                // The text is replaced already, so this must not be reported as a failed translation
+                if let Err(e) = restore(&before).or_else(|_| restore(&before)) {
+                    eprintln!("[clipboard] not put back: {e}");
+                }
             }
         }
         pasted
@@ -331,6 +344,11 @@ mod native {
     mod tests {
         use super::*;
 
+        #[test]
+        fn line_breaks_are_the_ones_of_windows() {
+            assert_eq!(windows_lines("a\nb\r\nc\n"), "a\r\nb\r\nc\r\n");
+        }
+
         /// Uses the real clipboard and puts its content back:
         /// cargo test --lib clipboard -- --ignored
         #[test]
@@ -368,10 +386,15 @@ mod native {
 }
 
 #[cfg(windows)]
-pub use native::{copy_selection, focus_window, forget_kept, paste_text, undo as undo_in_window};
+pub use native::{
+    copy_selection, focus_window, forget_kept, paste_text, undo as undo_in_window, windows_lines,
+};
 
 #[cfg(not(windows))]
 mod stub {
+    pub fn windows_lines(text: &str) -> String {
+        text.into()
+    }
     pub fn copy_selection(_: bool, _: bool) -> Result<Option<String>, String> {
         Ok(None)
     }
@@ -387,4 +410,4 @@ mod stub {
     }
 }
 #[cfg(not(windows))]
-pub use stub::{copy_selection, focus_window, forget_kept, paste_text, undo_in_window};
+pub use stub::{copy_selection, focus_window, forget_kept, paste_text, undo_in_window, windows_lines};

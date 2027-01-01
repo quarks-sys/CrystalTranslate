@@ -91,6 +91,7 @@ pub struct ChatModel<'a> {
 }
 
 const TRUNCATED: &str = "译文太长，被模型截断了，请少选一些文字再试";
+const INTERRUPTED: &str = "译文没有传完，请再试一次";
 
 /// Some models write down their thinking first. Only what follows is the translation.
 fn without_thinking(text: &str) -> &str {
@@ -153,6 +154,7 @@ fn check_finish(finish: Option<&str>) -> Result<(), String> {
         Some("SAFETY" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "RECITATION" | "content_filter") => {
             Err("译文被模型的内容限制拦下了".into())
         }
+        Some("error" | "insufficient_system_resource" | "OTHER") => Err(INTERRUPTED.into()),
         _ => Ok(()),
     }
 }
@@ -194,6 +196,7 @@ impl Call<'_> {
         let mut full = String::new();
         let mut finish = None;
         if stream {
+            let mut complete = false;
             let mut lines = Lines::default();
             let mut bytes = response.bytes_stream();
             loop {
@@ -205,7 +208,12 @@ impl Call<'_> {
                 let before = full.len();
                 for line in ready {
                     let Some(data) = line.strip_prefix("data:") else { continue };
+                    complete |= data.trim() == "[DONE]";
                     if let Ok(json) = serde_json::from_str::<Value>(data.trim()) {
+                        // A service that fails halfway says so here, after a successful status
+                        if !json["error"].is_null() {
+                            return Err(INTERRUPTED.into());
+                        }
                         let piece = read(&json);
                         full.push_str(&piece.text);
                         finish = piece.finish.or(finish);
@@ -217,6 +225,9 @@ impl Call<'_> {
                 if chunk.is_none() {
                     break;
                 }
+            }
+            if !complete && finish.is_none() {
+                return Err(INTERRUPTED.into());
             }
         } else {
             let json: Value = response.json().await.map_err(|e| request_error(label, e))?;
@@ -246,9 +257,13 @@ fn is_local(address: &str) -> bool {
 }
 
 fn chat_endpoint(base: &str) -> String {
+    let last = base.rsplit('/').next().unwrap_or_default();
+    // Not every service uses v1: /api/paas/v4, /api/v3, /v1beta/openai
+    let versioned = last == "openai"
+        || last.strip_prefix('v').is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
     if base.ends_with("/chat/completions") {
         base.to_string()
-    } else if base.ends_with("/v1") {
+    } else if versioned {
         format!("{base}/chat/completions")
     } else {
         format!("{base}/v1/chat/completions")
@@ -283,7 +298,7 @@ pub async fn translate_chat(
         label: if local { format!("本地 AI · {}", model.model) } else { format!("AI · {}", model.model) },
     };
 
-    let ask = |part: &str, stream: bool| {
+    let ask = |part: &str, stream: bool, temperature: bool| {
         let (system, user) =
             build_prompts(part, target_code, model.style, model.custom_prompt, model.model, glossary);
         let mut messages = Vec::new();
@@ -294,9 +309,11 @@ pub async fn translate_chat(
         let mut body = serde_json::json!({
             "model": model.model,
             "messages": messages,
-            "temperature": model.temperature,
             "stream": stream,
         });
+        if temperature {
+            body["temperature"] = model.temperature.into();
+        }
         if local {
             body["reasoning_effort"] = "none".into(); // thinking only makes a translation slow
         }
@@ -312,12 +329,19 @@ pub async fn translate_chat(
         let call = &call;
         let ask = &ask;
         return online::in_chunks(text, target_code, |part| async move {
-            call.run(ask(part, false), false, |json| chat_piece(json, "message")).await
+            call.run(ask(part, false, true), false, |json| chat_piece(json, "message")).await
         })
         .await;
     }
     let field = if model.stream { "delta" } else { "message" };
-    call.run(ask(text, model.stream), model.stream, |json| chat_piece(json, field)).await
+    let send = |temperature| {
+        call.run(ask(text, model.stream, temperature), model.stream, |json| chat_piece(json, field))
+    };
+    match send(true).await {
+        // Models that think refuse a temperature
+        Err(e) if !local && e.contains("返回 400") => send(false).await,
+        answer => answer,
+    }
 }
 
 pub async fn translate_gemini(
@@ -406,7 +430,22 @@ mod tests {
     }
 
     #[test]
+    fn addresses_of_common_services() {
+        for (base, path) in [
+            ("https://api.deepseek.com", "/v1/chat/completions"),
+            ("https://api.openai.com/v1", "/chat/completions"),
+            ("https://open.bigmodel.cn/api/paas/v4", "/chat/completions"),
+            ("https://ark.cn-beijing.volces.com/api/v3", "/chat/completions"),
+            ("https://generativelanguage.googleapis.com/v1beta/openai", "/chat/completions"),
+            ("https://example.com/v1/chat/completions", ""),
+        ] {
+            assert_eq!(chat_endpoint(base), format!("{base}{path}"));
+        }
+    }
+
+    #[test]
     fn incomplete_answers_are_errors() {
+        assert!(check_finish(Some("insufficient_system_resource")).is_err());
         let json = serde_json::json!({ "choices": [{ "message": { "content": "Hel" }, "finish_reason": "length" }] });
         assert!(check_finish(chat_piece(&json, "message").finish.as_deref()).is_err());
         assert!(check_finish(Some("stop")).is_ok() && check_finish(None).is_ok());

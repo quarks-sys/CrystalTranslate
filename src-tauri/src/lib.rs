@@ -410,7 +410,9 @@ fn apply_config(app: &AppHandle, state: &AppState, config: &AppConfig) {
     }
 
     let _ = app.emit("crystal://config-updated", config);
-    let _ = app.emit("crystal://enabled-changed", config.trigger.enabled);
+    if previous.trigger.enabled != config.trigger.enabled {
+        let _ = app.emit("crystal://enabled-changed", config.trigger.enabled);
+    }
 }
 
 #[tauri::command]

@@ -78,7 +78,10 @@ export const App: React.FC = () => {
       })
       .catch((e) => pushToast(`读取设置失败，请重新打开软件：${String(e)}`, "danger"));
 
-    const u1 = onConfigUpdated((next) => setConfig(next));
+    // While a change waits to be saved, this is older than what the user sees: it would undo their typing
+    const u1 = onConfigUpdated((next) => {
+      if (saveTimerRef.current === null) setConfig(next);
+    });
     const u2 = onToggleStateChanged((enabled) => {
       setConfig((prev) => ({
         ...prev,
@@ -117,9 +120,12 @@ export const App: React.FC = () => {
       window.clearTimeout(saveTimerRef.current);
     }
     saveTimerRef.current = window.setTimeout(() => {
-      void saveConfig(next).catch(() => {});
+      saveTimerRef.current = null;
+      void saveConfig(next).catch(() =>
+        pushToast("设置没有保存成功，请检查磁盘空间后再改一次", "danger")
+      );
     }, 180);
-  }, []);
+  }, [pushToast]);
 
   // The window frame is drawn by Windows, so it needs to know what "follow the system" means now.
   // Waiting for the saved config matters: saving earlier would overwrite it with the defaults.
@@ -129,27 +135,25 @@ export const App: React.FC = () => {
     }
   }, [loaded, dark, config, updateConfig]);
 
+  const toggleSidebar = useCallback(() => {
+    const { appearance } = config;
+    updateConfig({
+      ...config,
+      appearance: { ...appearance, sidebarCollapsed: !appearance.sidebarCollapsed },
+    });
+  }, [config, updateConfig]);
+
   // Ctrl+B sidebar collapse shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
         e.preventDefault();
-        setConfig((prev) => {
-          const next: AppConfig = {
-            ...prev,
-            appearance: {
-              ...prev.appearance,
-              sidebarCollapsed: !prev.appearance.sidebarCollapsed,
-            },
-          };
-          if (isTauriRuntime()) void saveConfig(next).catch(() => {});
-          return next;
-        });
+        if (loaded) toggleSidebar();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [loaded, toggleSidebar]);
 
   const handleToggleGlobalEnabled = async (enabled: boolean) => {
     setConfig((prev) => ({
@@ -177,15 +181,7 @@ export const App: React.FC = () => {
       <TitleBar
         advanced={!atHome}
         sidebarCollapsed={config.appearance.sidebarCollapsed}
-        onToggleSidebar={() =>
-          updateConfig({
-            ...config,
-            appearance: {
-              ...config.appearance,
-              sidebarCollapsed: !config.appearance.sidebarCollapsed,
-            },
-          })
-        }
+        onToggleSidebar={toggleSidebar}
         globalEnabled={config.trigger.enabled}
         onToggleGlobalEnabled={() => void handleToggleGlobalEnabled(!config.trigger.enabled)}
       />

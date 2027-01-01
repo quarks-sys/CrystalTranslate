@@ -23,6 +23,8 @@ pub fn explain(engine_id: &str, error: &str) -> String {
             "本地模型里没有这个模型，请到「高级设置 → 引擎与模型」重新选择".into()
         } else if has(&["[timeout]"]) {
             "本地模型太久没有回应，可能还在加载，请过一会儿再试".into()
+        } else if !has(&["[connect]"]) {
+            "本地模型出错了，可能是显存不够。请换小一点的模型，或换回在线翻译".into()
         } else {
             "本地模型没有运行。请先打开 Ollama，或到「高级设置 → 引擎与模型」换回在线翻译".into()
         };
@@ -50,6 +52,7 @@ mod tests {
         assert!(explain("auto_hybrid", "a [connect]: x | Google 返回 429").contains("网络"));
         assert!(explain("openai", "AI 返回 401 Unauthorized").contains("密钥"));
         assert!(explain("ollama", "本地 AI [connect]: refused").contains("Ollama"));
+        assert!(explain("ollama", "本地 AI 返回 500 Internal Server Error").contains("显存"));
         assert_eq!(explain("gemini", "请先填写 Google Gemini API Key"), "请先填写 Google Gemini API Key");
     }
 

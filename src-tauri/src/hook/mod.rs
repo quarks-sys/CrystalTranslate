@@ -533,7 +533,8 @@ unsafe extern "system" fn mouse_hook_proc(
             return windows::Win32::Foundation::LRESULT(1);
         }
 
-        if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
+        // The side buttons go to another page in a browser
+        if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN) {
             INPUT_COUNT.fetch_add(1, Ordering::SeqCst);
         }
         if msg != WM_MOUSEMOVE {
