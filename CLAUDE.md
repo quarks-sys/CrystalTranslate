@@ -27,7 +27,7 @@ This guide defines the architecture, non-negotiable engineering invariants, UI d
 2. **In-place replacement (`src-tauri/src/replace.rs`)**:
    - Never paste if the user typed, clicked or switched windows meanwhile, or into a terminal; copy the translation and notify instead.
    - Every failure leaves the original text untouched and shows a notification.
-   - The light around the input box (`src-tauri/src/light/`) is a native click-through window that must never take focus, load a page or delay the translation. It disappears as soon as another window comes to the front.
+   - The light around the input box (`src-tauri/src/light/`) is a native click-through window that must never take focus, load a page or delay the translation. It disappears as soon as another window comes to the front, and it checks the line around the box on the screen in every frame: the box grows and shrinks with its text, and the light must never stay behind.
 3. **User data (`config.rs`, `storage.rs`)**:
    - Never overwrite a settings file or database that cannot be read; keep the damaged original and always start.
    - Write JSON without a byte order mark.

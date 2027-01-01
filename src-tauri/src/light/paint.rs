@@ -4,6 +4,7 @@
 //! stronger turns light into a colored outline.
 
 use std::f32::consts::TAU;
+use std::sync::OnceLock;
 
 /// Directions the beam can point in. A power of two, so wrapping is a bit mask.
 pub const STEPS: usize = 1024;
@@ -242,15 +243,35 @@ struct Line {
     shown: [f32; 4],
 }
 
+/// Strength of every part of the beam around a whole turn
+struct Ramps {
+    beam: Vec<f32>,
+    beam_fixed: Vec<u64>,
+    tip: Vec<f32>,
+    bloom_tip: Vec<Vec<f32>>,
+}
+
+/// Made once, so that a box that changes its size gets its new light right away
+fn ramps(on_dark: bool) -> &'static Ramps {
+    static READY: [OnceLock<Ramps>; 2] = [OnceLock::new(), OnceLock::new()];
+    READY[on_dark as usize].get_or_init(|| {
+        let look = if on_dark { &ON_DARK } else { &ON_LIGHT };
+        let beam = ramp(BEAM);
+        Ramps {
+            beam_fixed: beam.iter().map(|v| (v * 256.0).round() as u64).collect(),
+            beam,
+            tip: ramp(look.tip),
+            bloom_tip: (0..SOFTEST).map(|level| softened(&ramp(look.bloom_tip), level)).collect(),
+        }
+    })
+}
+
 /// Everything that does not change between two frames
 pub struct Painter {
     glow: Vec<Glow>,
     line: Vec<Line>,
     look: &'static Look,
-    beam: Vec<f32>,
-    beam_fixed: Vec<u64>,
-    tip: Vec<f32>,
-    bloom_tip: Vec<Vec<f32>>,
+    ramps: &'static Ramps,
     white_tip: bool,
     drift: f32,
     frame: usize,
@@ -353,15 +374,11 @@ impl Painter {
             }
         }
 
-        let beam = ramp(BEAM);
         let mut painter = Self {
             glow,
             line,
             look,
-            beam_fixed: beam.iter().map(|v| (v * 256.0).round() as u64).collect(),
-            beam,
-            tip: ramp(look.tip),
-            bloom_tip: (0..SOFTEST).map(|level| softened(&ramp(look.bloom_tip), level)).collect(),
+            ramps: ramps(on_dark),
             white_tip: on_dark,
             drift: if tint.is_some() { 8.0 } else { 30.0 },
             frame: 0,
@@ -397,7 +414,7 @@ impl Painter {
         let back = turn.map_or(0, |turn| STEPS - (turn & MASK)) as u32;
         for p in &self.glow {
             let beam = if turn.is_some() {
-                self.beam_fixed[(p.direction + back) as usize & MASK]
+                self.ramps.beam_fixed[(p.direction + back) as usize & MASK]
             } else {
                 256
             };
@@ -412,7 +429,7 @@ impl Painter {
         for p in &self.line {
             let at = (p.direction + back) as usize & MASK;
             let (beam, tip, bloom) = match turn {
-                Some(_) => (self.beam[at], self.tip[at], self.bloom_tip[p.soft][at]),
+                Some(_) => (self.ramps.beam[at], self.ramps.tip[at], self.ramps.bloom_tip[p.soft][at]),
                 None => (1.0, 0.0, 0.0),
             };
             // A blur of 8 px leaves about half of the strength at the very edge

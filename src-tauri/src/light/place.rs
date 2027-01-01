@@ -1,6 +1,6 @@
 //! Where to draw the light: around the whole input box as people see it, or nowhere.
 
-use super::screen::Picture;
+use super::screen::{Fit, Looks, Picture};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -28,6 +28,13 @@ pub struct Place {
     pub radius: f32,
     /// The other program may be dark while we are light
     pub on_dark: bool,
+    /// To follow the box while it changes. None if there is no line around it.
+    pub looks: Option<Looks>,
+}
+
+/// The part of the screen to look at, never beyond the program
+pub fn around(rect: &RECT, x: i32, y: i32, window: &RECT) -> RECT {
+    overlap(grow(*rect, x, y), *window)
 }
 
 pub fn size(r: &RECT) -> (i32, i32) {
@@ -112,7 +119,8 @@ unsafe fn ask(automation: &IUIAutomation, window: &RECT, scale: f32) -> Option<P
         // In a browser this is the whole page, in Word or Notepad the area to write in
         let is_page = element.CurrentFrameworkId().is_ok_and(|id| id.to_string() == "Chrome");
         let on_dark = || Picture::take(rect).is_some_and(|p| p.is_dark(&rect));
-        return (!is_page).then(|| Place { rect, scale, radius: 4.0 * scale, on_dark: on_dark() });
+        return (!is_page)
+            .then(|| Place { rect, scale, radius: 4.0 * scale, on_dark: on_dark(), looks: None });
     }
     if kind != UIA_EditControlTypeId {
         return None;
@@ -125,21 +133,19 @@ unsafe fn ask(automation: &IUIAutomation, window: &RECT, scale: f32) -> Option<P
     let rect = overlap(frame(text, &parents, top, bottom, scale), *window);
     let (rect, radius) = picture.as_ref().map_or((rect, None), |p| p.outline(rect, scale));
     let radius = radius.unwrap_or(12.0 * scale);
-    Some(Place {
-        rect,
-        scale,
-        radius,
-        on_dark: picture.is_some_and(|p| p.is_dark(&text)),
-    })
+    let looks = picture.as_ref().and_then(|p| {
+        p.looks(rect, radius).filter(|looks| p.refit(rect, looks, None) == Fit::Same)
+    });
+    Some(Place { rect, scale, radius, on_dark: picture.is_some_and(|p| p.is_dark(&text)), looks })
 }
 
-unsafe fn from_automation(window: &RECT, scale: f32) -> Option<Place> {
+unsafe fn from_automation(window: &RECT, scale: f32, patience: Duration) -> Option<Place> {
     let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
     let started = Instant::now();
     let found = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok().and_then(
         |automation: IUIAutomation| loop {
             let found = ask(&automation, window, scale);
-            if found.is_some() || started.elapsed() > PATIENCE {
+            if found.is_some() || started.elapsed() >= patience {
                 break found;
             }
             std::thread::sleep(Duration::from_millis(60));
@@ -181,10 +187,19 @@ unsafe fn from_control(hwnd: HWND, window: &RECT, scale: f32) -> Option<Place> {
         return None;
     }
     let on_dark = Picture::take(rect).is_some_and(|p| p.is_dark(&rect));
-    Some(Place { rect, scale, radius: 4.0 * scale, on_dark })
+    Some(Place { rect, scale, radius: 4.0 * scale, on_dark, looks: None })
 }
 
 pub fn find(hwnd: HWND) -> Option<Place> {
+    find_within(hwnd, PATIENCE)
+}
+
+/// The box is somewhere else: ask once, without waiting
+pub fn find_again(hwnd: HWND) -> Option<Place> {
+    find_within(hwnd, Duration::ZERO)
+}
+
+fn find_within(hwnd: HWND, patience: Duration) -> Option<Place> {
     unsafe {
         let mut window = RECT::default();
         GetWindowRect(hwnd, &mut window).ok()?;
@@ -198,7 +213,7 @@ pub fn find(hwnd: HWND) -> Option<Place> {
             window = overlap(window, monitor.rcMonitor);
         }
         let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-        from_automation(&window, scale)
+        from_automation(&window, scale, patience)
             .or_else(|| from_control(hwnd, &window, scale))
             .filter(|place| is_usable(&place.rect))
     }

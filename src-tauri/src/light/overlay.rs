@@ -1,6 +1,7 @@
 //! The window of the light: layered, click-through, never active, and gone when the light ends.
 
 use super::paint::{ease, Painter, EASE, STEPS};
+use super::screen::{Fit, Picture, Shown};
 use super::{place, FINISHED, PREPARED, WANTED};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
@@ -16,6 +17,10 @@ const MIN_SHOW: Duration = Duration::from_millis(600);
 const FADE_IN: Duration = Duration::from_millis(600);
 const FADE_OUT: Duration = Duration::from_millis(800);
 const FRAME: Duration = Duration::from_millis(16);
+/// The translation has just been pasted and the box is about to change its height
+const BUSY_FRAME: Duration = Duration::from_millis(8);
+/// How long to look for a box that is not where it was
+const GIVE_UP: Duration = Duration::from_millis(300);
 /// Slower than every time limit of a translation, in case something goes wrong
 const MAX_SHOW: Duration = Duration::from_secs(60);
 
@@ -143,6 +148,7 @@ pub fn run(hwnd: isize, tint: Option<[u8; 3]>, state: &AtomicU8, is_latest: impl
     let target = HWND(hwnd as *mut _);
     let asked = Instant::now();
     let found_in = window_rect(target);
+    wait_for_the_last_light();
     let Some(place) = place::find(target) else {
         eprintln!("[light] no input box found");
         return;
@@ -161,29 +167,117 @@ pub fn run(hwnd: isize, tint: Option<[u8; 3]>, state: &AtomicU8, is_latest: impl
     if !matches!(state_now, WANTED | FINISHED) || too_late {
         return;
     }
-    unsafe { play(target, found_in, &place, tint, state, is_latest) };
+    unsafe { play(target, found_in, place, tint, state, is_latest) };
+}
+
+/// The light for one size of the box
+struct Scene {
+    rect: RECT,
+    painter: Painter,
+    canvas: Canvas,
+}
+
+impl Scene {
+    unsafe fn new(place: &place::Place, tint: Option<[u8; 3]>) -> Option<Self> {
+        let (w, h) = place::size(&place.rect);
+        let canvas = Canvas::new(SIZE { cx: w, cy: h })?;
+        let painter =
+            Painter::new(w as usize, h as usize, place.scale, place.radius, tint, place.on_dark);
+        Some(Self { rect: place.rect, painter, canvas })
+    }
+
+    /// Place, size and pixels change in one step, so nothing half-done is ever on the screen
+    unsafe fn show(&self, window: &Window, opacity: u8) -> bool {
+        let (at, origin) = (POINT { x: self.rect.left, y: self.rect.top }, POINT::default());
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: opacity,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        UpdateLayeredWindow(
+            window.0,
+            None,
+            Some(&at),
+            Some(&self.canvas.size),
+            self.canvas.dc,
+            Some(&origin),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        )
+        .is_ok()
+    }
+
+    /// Where the box is now. Reading the screen takes a few ms however small the part is, so right
+    /// after pasting the first look already includes a few more lines of text.
+    fn follow(&mut self, place: &place::Place, window: &RECT, opacity: u8, busy: bool) -> Fit {
+        let Some(looks) = &place.looks else { return Fit::Same };
+        let shown = Shown {
+            rect: self.rect,
+            pixels: self.canvas.pixels(),
+            opacity: opacity as f32 / 255.0,
+        };
+        let css = |px: f32| (px * place.scale) as i32;
+        let mut fit = Fit::Same;
+        for (step, reach) in [if busy { css(110.0) } else { 3 }, css(400.0)].into_iter().enumerate() {
+            let Some(picture) = Picture::take(place::around(&place.rect, 3, reach, window)) else {
+                return Fit::Lost;
+            };
+            fit = picture.refit(place.rect, looks, Some(&shown));
+            if fit == Fit::Same || step == 0 && busy && fit != Fit::Lost {
+                break;
+            }
+        }
+        fit
+    }
+}
+
+/// One light at a time: the next one must not take the old light for a part of the box
+static SHOWING: AtomicU8 = AtomicU8::new(0);
+
+struct Showing;
+
+impl Showing {
+    fn begin() -> Self {
+        SHOWING.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Showing {
+    fn drop(&mut self) {
+        SHOWING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn wait_for_the_last_light() {
+    let asked = Instant::now();
+    while SHOWING.load(Ordering::SeqCst) > 0 && asked.elapsed() < Duration::from_millis(80) {
+        std::thread::sleep(Duration::from_millis(4));
+    }
 }
 
 unsafe fn play(
     target: HWND,
     found_in: RECT,
-    place: &place::Place,
+    mut place: place::Place,
     tint: Option<[u8; 3]>,
     state: &AtomicU8,
     is_latest: impl Fn() -> bool,
 ) {
-    let (width, height) = place::size(&place.rect);
-    let size = SIZE { cx: width, cy: height };
-    let mut painter =
-        Painter::new(width as usize, height as usize, place.scale, place.radius, tint, place.on_dark);
-    let (Some(mut canvas), Some(window)) = (Canvas::new(size), create_window(&place.rect)) else {
+    let (Some(window), Some(mut scene)) = (create_window(&place.rect), Scene::new(&place, tint)) else {
         return;
     };
+    let _showing = Showing::begin();
     let animated = animations_enabled();
-    let (at, origin) = (POINT { x: place.rect.left, y: place.rect.top }, POINT::default());
     let started = Instant::now();
     let mut leaving: Option<Instant> = None;
     let mut visible = false;
+    let mut shown = 0u8;
+    // The box went away or changed in a way that cannot be followed
+    let mut lost: Option<Instant> = None;
+    let mut back: Option<Instant> = None;
 
     loop {
         let frame_started = Instant::now();
@@ -200,28 +294,45 @@ unsafe fn play(
         if leaving_for.is_some_and(|t| t >= FADE_OUT) {
             return;
         }
-        let opacity = opacity_at(elapsed, leaving_for);
 
+        if let Some(since) = lost {
+            if since.elapsed() > GIVE_UP {
+                return;
+            }
+            // Measured without the light, which has been gone for a frame
+            if let Some(found) = place::find_again(target) {
+                let Some(new) = Scene::new(&found, tint) else { return };
+                (place, scene) = (found, new);
+                (lost, back) = (None, Some(Instant::now()));
+            }
+        } else if visible {
+            match scene.follow(&place, &found_in, shown, !waiting) {
+                Fit::Same => {}
+                Fit::Resized(rect) => {
+                    // Off the old place at once, the new light takes some ms to draw
+                    scene.show(&window, 0);
+                    place.rect = rect;
+                    let Some(new) = Scene::new(&place, tint) else { return };
+                    scene = new;
+                    let (w, h) = place::size(&rect);
+                    eprintln!("[light] follows to {w}x{h}");
+                }
+                Fit::Lost if leaving.is_some() => return,
+                Fit::Lost => {
+                    lost = Some(frame_started);
+                    eprintln!("[light] box lost");
+                }
+            }
+        }
+
+        let mut opacity = if lost.is_some() { 0.0 } else { opacity_at(elapsed, leaving_for) };
+        if let Some(since) = back {
+            opacity *= (since.elapsed().as_secs_f32() / 0.15).min(1.0);
+        }
         let turn = animated.then(|| beam_at(elapsed));
-        painter.paint(elapsed.as_secs_f32(), turn, canvas.pixels());
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: (opacity * 255.0) as u8,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        let drawn = UpdateLayeredWindow(
-            window.0,
-            None,
-            Some(&at),
-            Some(&size),
-            canvas.dc,
-            Some(&origin),
-            COLORREF(0),
-            Some(&blend),
-            ULW_ALPHA,
-        );
-        if drawn.is_err() {
+        scene.painter.paint(elapsed.as_secs_f32(), turn, scene.canvas.pixels());
+        shown = (opacity * 255.0) as u8;
+        if !scene.show(&window, shown) {
             return;
         }
         if !visible {
@@ -233,7 +344,8 @@ unsafe fn play(
         while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
             DispatchMessageW(&message);
         }
-        std::thread::sleep(FRAME.saturating_sub(frame_started.elapsed()));
+        let pace = if waiting { FRAME } else { BUSY_FRAME };
+        std::thread::sleep(pace.saturating_sub(frame_started.elapsed()));
     }
 }
 

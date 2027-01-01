@@ -87,7 +87,9 @@ mod tests {
         println!("{:?}", place.map(|p| (p.rect, p.radius, p.on_dark)));
         let light = Light::prepare(before, "colorful");
         light.show();
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        // A longer time shows how it follows a box that changes
+        let hold = std::env::var("LIGHT_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(250);
+        std::thread::sleep(std::time::Duration::from_millis(hold));
         assert_eq!(front(), before, "the light must not take focus");
         drop(light);
         std::thread::sleep(std::time::Duration::from_millis(1700));
