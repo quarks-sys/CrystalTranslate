@@ -57,12 +57,10 @@
   --light-drift: 30deg;
   --light-tint-min: 0.45;
   --light-tint-max: 0.64;
-  --light-core: 0 0 0;
-  --light-core-peak: 0.55;
-  --light-rim: rgba(0, 0, 0, 0.12);
-  --light-edge: 0.5;
-  --light-glow: 0.34;
-  --light-bloom: 0.3;
+  --light-rim: rgba(0, 0, 0, 0.14);
+  --light-edge: 0.12;
+  --light-glow: 0.26;
+  --light-bloom: 0.34;
   --light-saturation: 1.5;
 }
 
@@ -85,12 +83,10 @@
   --thumb: rgba(255, 255, 255, 0.16);
   --light-tint-min: 0.58;
   --light-tint-max: 0.85;
-  --light-core: 255 255 255;
-  --light-core-peak: 0.75;
   --light-rim: rgba(255, 255, 255, 0.27);
-  --light-edge: 0.62;
-  --light-glow: 0.5;
-  --light-bloom: 0.45;
+  --light-edge: 0.26;
+  --light-glow: 0.42;
+  --light-bloom: 0.24;
   --light-saturation: 1.2;
   --success: #68d391;
   --success-soft: rgba(104, 211, 145, 0.16);

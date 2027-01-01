@@ -76,16 +76,21 @@ mod tests {
     #[ignore]
     fn shows_around_the_focused_box() {
         use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        // Like the real program. Otherwise Windows scales everything we read from the screen.
+        use windows::Win32::UI::HiDpi::*;
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
         let before = front();
         let place = place::find(windows::Win32::Foundation::HWND(before as *mut _));
-        println!("{:?}", place.map(|p| (p.rect, p.on_dark)));
+        println!("{:?}", place.map(|p| (p.rect, p.radius, p.on_dark)));
         let light = Light::prepare(before, "colorful");
         light.show();
         std::thread::sleep(std::time::Duration::from_millis(250));
         assert_eq!(front(), before, "the light must not take focus");
         drop(light);
-        std::thread::sleep(std::time::Duration::from_millis(1200));
+        std::thread::sleep(std::time::Duration::from_millis(1700));
         assert_eq!(front(), before);
     }
 }

@@ -1,6 +1,6 @@
 //! The window of the light: layered, click-through, never active, and gone when the light ends.
 
-use super::paint::{Painter, STEPS};
+use super::paint::{ease, Painter, EASE, STEPS};
 use super::{place, FINISHED, PREPARED, WANTED};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
@@ -10,11 +10,11 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const TURN: Duration = Duration::from_millis(1960);
-/// With the fade-out this is one quick sweep: enough to notice, and out of the way again.
-/// The translation never waits for it. Same times as in our own windows.
+/// A quick answer lets the light go out as soon as it has come up. The translation never waits for
+/// it. Same times as in our own windows.
 const MIN_SHOW: Duration = Duration::from_millis(600);
-const FADE_IN: Duration = Duration::from_millis(120);
-const FADE_OUT: Duration = Duration::from_millis(300);
+const FADE_IN: Duration = Duration::from_millis(600);
+const FADE_OUT: Duration = Duration::from_millis(800);
 const FRAME: Duration = Duration::from_millis(16);
 /// Slower than every time limit of a translation, in case something goes wrong
 const MAX_SHOW: Duration = Duration::from_secs(60);
@@ -109,12 +109,13 @@ unsafe fn create_window(rect: &RECT) -> Option<Window> {
     .map(Window)
 }
 
-/// Starts with a quick sweep and settles into an even turn, so even a short light goes almost all
-/// the way around
 fn beam_at(elapsed: Duration) -> usize {
-    let t = elapsed.as_secs_f32();
-    let turns = t / TURN.as_secs_f32() + 0.45 * (1.0 - (-t / 0.25).exp());
-    (turns * STEPS as f32) as usize % STEPS
+    (elapsed.as_secs_f32() / TURN.as_secs_f32() * STEPS as f32) as usize % STEPS
+}
+
+fn opacity_at(elapsed: Duration, leaving: Option<Duration>) -> f32 {
+    let part = |t: Duration, all: Duration| ease(t.as_secs_f32() / all.as_secs_f32(), EASE);
+    part(elapsed, FADE_IN) * (1.0 - leaving.map_or(0.0, |t| part(t, FADE_OUT)))
 }
 
 fn animations_enabled() -> bool {
@@ -173,8 +174,8 @@ unsafe fn play(
 ) {
     let (width, height) = place::size(&place.rect);
     let size = SIZE { cx: width, cy: height };
-    let painter =
-        Painter::new(width as usize, height as usize, place.scale, tint, place.on_dark);
+    let mut painter =
+        Painter::new(width as usize, height as usize, place.scale, place.radius, tint, place.on_dark);
     let (Some(mut canvas), Some(window)) = (Canvas::new(size), create_window(&place.rect)) else {
         return;
     };
@@ -195,16 +196,14 @@ unsafe fn play(
         if leaving.is_none() && !waiting && elapsed >= MIN_SHOW {
             leaving = Some(frame_started);
         }
-        let mut opacity = (elapsed.as_secs_f32() / FADE_IN.as_secs_f32()).min(1.0);
-        if let Some(since) = leaving {
-            opacity *= 1.0 - since.elapsed().as_secs_f32() / FADE_OUT.as_secs_f32();
-            if opacity <= 0.0 {
-                return;
-            }
+        let leaving_for = leaving.map(|since| since.elapsed());
+        if leaving_for.is_some_and(|t| t >= FADE_OUT) {
+            return;
         }
+        let opacity = opacity_at(elapsed, leaving_for);
 
         let turn = animated.then(|| beam_at(elapsed));
-        painter.paint(turn, canvas.pixels());
+        painter.paint(elapsed.as_secs_f32(), turn, canvas.pixels());
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
@@ -243,10 +242,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_short_light_still_goes_almost_around() {
-        let at = |ms| beam_at(Duration::from_millis(ms)) as f32 / STEPS as f32;
-        let shortest = (MIN_SHOW + FADE_OUT).as_millis() as u64;
-        assert!(at(shortest) > 0.85, "{}", at(shortest));
-        assert!(at(200) > 0.3, "starts quickly");
+    fn light_comes_up_and_dies_away_smoothly() {
+        let ms = Duration::from_millis;
+        assert_eq!(opacity_at(ms(0), None), 0.0);
+        assert!((opacity_at(ms(600), None) - 1.0).abs() < 0.001);
+        let mut last = 1.0;
+        for t in (0..=800).step_by(16) {
+            let now = opacity_at(ms(700 + t), Some(ms(t)));
+            assert!(now <= last && last - now < 0.05, "no jump at {t} ms");
+            last = now;
+        }
+        assert!(last < 0.01);
     }
 }

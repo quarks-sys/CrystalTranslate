@@ -30,7 +30,8 @@
   animation: shimmerPulse 1.5s ease-in-out infinite;
 }
 
-/* Waiting light, adapted from border-beam (MIT, see public/third-party-notices.txt) */
+/* Waiting light: the medium size of border-beam with its own values (MIT, see
+   public/third-party-notices.txt). It is soft on purpose, do not make it stronger. */
 @property --light-angle {
   syntax: "<angle>";
   initial-value: 0deg;
@@ -40,28 +41,6 @@
 @keyframes lightTurn {
   to {
     --light-angle: 360deg;
-  }
-}
-
-@property --light-start {
-  syntax: "<angle>";
-  initial-value: 0deg;
-  inherits: true;
-}
-
-/* A quick sweep that settles into the even turn, so even a short light goes almost all the way */
-@keyframes lightSweep {
-  0% {
-    --light-start: 0deg;
-  }
-  33% {
-    --light-start: 102deg;
-  }
-  66% {
-    --light-start: 145deg;
-  }
-  100% {
-    --light-start: 162deg;
   }
 }
 
@@ -82,18 +61,8 @@
 
 /* The beam is set here, not in tokens.css: a variable keeps the angle of the element it is set on */
 .waiting-light {
-  --light-colors:
-    radial-gradient(ellipse 70px 40px at 33% -7%, var(--light-1), transparent),
-    radial-gradient(ellipse 60px 35px at 12% -5%, var(--light-2), transparent),
-    radial-gradient(ellipse 40px 70px at 2% 68%, var(--light-3), transparent),
-    radial-gradient(ellipse 20px 35px at 2% 68%, var(--light-4), transparent),
-    radial-gradient(ellipse 180px 32px at 74% 100%, var(--light-5), transparent),
-    radial-gradient(ellipse 85px 26px at 55% 100%, var(--light-6), transparent),
-    radial-gradient(ellipse 74px 32px at 94% 0%, var(--light-7), transparent),
-    radial-gradient(ellipse 26px 42px at 100% 27%, var(--light-8), transparent),
-    radial-gradient(ellipse 52px 48px at 100% 27%, var(--light-9), transparent);
   --light-beam: conic-gradient(
-    from calc(var(--light-angle) + var(--light-start)),
+    from var(--light-angle),
     transparent 30%,
     rgb(0 0 0 / 0.1) 36%,
     rgb(0 0 0 / 0.35) 44%,
@@ -107,12 +76,11 @@
   z-index: 20;
   overflow: hidden;
   pointer-events: none;
-  transition: opacity 0.3s ease;
+  transition: opacity 0.8s ease;
   /* About 60 steps a second: every step repaints, and fast screens would otherwise ask for 240 */
   animation:
     lightTurn 1.96s steps(118) infinite,
-    lightSweep 0.75s steps(15) forwards,
-    lightIn 0.12s ease;
+    lightIn 0.6s ease;
 }
 
 .waiting-light[data-leaving="true"] {
@@ -147,16 +115,26 @@
   opacity: var(--light-edge);
   background:
     conic-gradient(
-      from calc(var(--light-angle) + var(--light-start)),
+      from var(--light-angle),
       transparent 54%,
-      rgb(var(--light-core) / 0.1) 57%,
-      rgb(var(--light-core) / 0.3) 60%,
-      rgb(var(--light-core) / var(--light-core-peak)) 66%,
-      rgb(var(--light-core) / 0.3) 72%,
-      rgb(var(--light-core) / 0.1) 75%,
+      light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.1)) 57%,
+      light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.3)) 60%,
+      light-dark(rgb(0 0 0 / 0.4), rgb(255 255 255 / 0.6)) 63%,
+      light-dark(rgb(0 0 0 / 0.55), rgb(255 255 255 / 0.75)) 66%,
+      light-dark(rgb(0 0 0 / 0.4), rgb(255 255 255 / 0.6)) 69%,
+      light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.3)) 72%,
+      light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.1)) 75%,
       transparent 78%
     ),
-    var(--light-colors);
+    radial-gradient(ellipse 70px 40px at 33% -7.4%, var(--light-1), transparent),
+    radial-gradient(ellipse 60px 35px at 12% -5%, var(--light-2), transparent),
+    radial-gradient(ellipse 40px 70px at 2.1% 68.3%, var(--light-3), transparent),
+    radial-gradient(ellipse 20px 35px at 2.1% 68.3%, var(--light-4), transparent),
+    radial-gradient(ellipse 180px 32px at 74.4% 100%, var(--light-5), transparent),
+    radial-gradient(ellipse 85px 26px at 55% 100%, var(--light-6), transparent),
+    radial-gradient(ellipse 74px 32px at 93.9% 0%, var(--light-7), transparent),
+    radial-gradient(ellipse 26px 42px at 100% 27.1%, var(--light-8), transparent),
+    radial-gradient(ellipse 52px 48px at 100% 27.1%, var(--light-9), transparent);
   mask: var(--light-beam), linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: intersect, exclude;
   animation: lightDrift 12s steps(90) infinite;
@@ -164,7 +142,16 @@
 
 .waiting-light-glow {
   opacity: var(--light-glow);
-  background: var(--light-colors);
+  background:
+    radial-gradient(ellipse 63px 36px at 33% -7.4%, color-mix(in srgb, var(--light-1) 45%, transparent), transparent),
+    radial-gradient(ellipse 54px 32px at 12% -5%, color-mix(in srgb, var(--light-2) 45%, transparent), transparent),
+    radial-gradient(ellipse 36px 63px at 2.1% 68.3%, color-mix(in srgb, var(--light-3) 45%, transparent), transparent),
+    radial-gradient(ellipse 18px 32px at 2.1% 68.3%, color-mix(in srgb, var(--light-4) 45%, transparent), transparent),
+    radial-gradient(ellipse 162px 29px at 74.4% 100%, color-mix(in srgb, var(--light-5) 45%, transparent), transparent),
+    radial-gradient(ellipse 77px 23px at 55% 100%, color-mix(in srgb, var(--light-6) 45%, transparent), transparent),
+    radial-gradient(ellipse 67px 29px at 93.9% 0%, color-mix(in srgb, var(--light-7) 45%, transparent), transparent),
+    radial-gradient(ellipse 23px 38px at 100% 27.1%, color-mix(in srgb, var(--light-8) 45%, transparent), transparent),
+    radial-gradient(ellipse 47px 43px at 100% 27.1%, color-mix(in srgb, var(--light-9) 45%, transparent), transparent);
   box-shadow: inset 0 0 9px 1px var(--light-rim);
   mask:
     var(--light-beam),
@@ -175,24 +162,23 @@
 }
 
 .waiting-light-bloom {
-  opacity: var(--light-bloom);
-  filter: blur(8px);
-}
-
-.waiting-light-bloom::before {
-  content: "";
-  position: absolute;
-  inset: 0;
   padding: 1px;
-  border-radius: inherit;
+  opacity: var(--light-bloom);
   background: conic-gradient(
-    from calc(var(--light-angle) + var(--light-start)),
-    transparent 62%,
-    rgb(var(--light-core) / 0.2) 67%,
-    rgb(var(--light-core) / 0.85) 70%,
-    rgb(var(--light-core) / 0.2) 73%,
-    transparent 78%
+    from var(--light-angle),
+    transparent 58%,
+    light-dark(rgb(0 0 0 / 0.02), rgb(255 255 255 / 0.03)) 62%,
+    light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.08)) 65%,
+    light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.2)) 67%,
+    light-dark(rgb(0 0 0 / 0.4), rgb(255 255 255 / 0.45)) 69%,
+    light-dark(rgb(0 0 0 / 0.6), rgb(255 255 255 / 0.85)) 70% 70.5%,
+    light-dark(rgb(0 0 0 / 0.4), rgb(255 255 255 / 0.45)) 71.5%,
+    light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.2)) 73%,
+    light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.08)) 75%,
+    light-dark(rgb(0 0 0 / 0.02), rgb(255 255 255 / 0.03)) 78%,
+    transparent 82%
   );
+  filter: blur(8px) brightness(1.3) saturate(var(--light-saturation));
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
 }
 
@@ -203,7 +189,16 @@
   }
 
   .waiting-light-edge {
-    background: var(--light-colors);
+    background:
+      radial-gradient(ellipse 70px 40px at 33% -7.4%, var(--light-1), transparent),
+      radial-gradient(ellipse 60px 35px at 12% -5%, var(--light-2), transparent),
+      radial-gradient(ellipse 40px 70px at 2.1% 68.3%, var(--light-3), transparent),
+      radial-gradient(ellipse 20px 35px at 2.1% 68.3%, var(--light-4), transparent),
+      radial-gradient(ellipse 180px 32px at 74.4% 100%, var(--light-5), transparent),
+      radial-gradient(ellipse 85px 26px at 55% 100%, var(--light-6), transparent),
+      radial-gradient(ellipse 74px 32px at 93.9% 0%, var(--light-7), transparent),
+      radial-gradient(ellipse 26px 42px at 100% 27.1%, var(--light-8), transparent),
+      radial-gradient(ellipse 52px 48px at 100% 27.1%, var(--light-9), transparent);
   }
 
   .waiting-light-bloom {

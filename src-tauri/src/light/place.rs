@@ -25,6 +25,7 @@ const PATIENCE: Duration = Duration::from_millis(1200);
 pub struct Place {
     pub rect: RECT,
     pub scale: f32,
+    pub radius: f32,
     /// The other program may be dark while we are light
     pub on_dark: bool,
 }
@@ -111,7 +112,7 @@ unsafe fn ask(automation: &IUIAutomation, window: &RECT, scale: f32) -> Option<P
         // In a browser this is the whole page, in Word or Notepad the area to write in
         let is_page = element.CurrentFrameworkId().is_ok_and(|id| id.to_string() == "Chrome");
         let on_dark = || Picture::take(rect).is_some_and(|p| p.is_dark(&rect));
-        return (!is_page).then(|| Place { rect, scale, on_dark: on_dark() });
+        return (!is_page).then(|| Place { rect, scale, radius: 4.0 * scale, on_dark: on_dark() });
     }
     if kind != UIA_EditControlTypeId {
         return None;
@@ -119,11 +120,15 @@ unsafe fn ask(automation: &IUIAutomation, window: &RECT, scale: f32) -> Option<P
     let parents = parents_of(automation, &element);
     let text = overlap(visible_text(rect, &parents), *window);
     let reach = (150.0 * scale) as i32;
-    let picture = Picture::take(overlap(grow(text, 0, reach), *window));
+    let picture = Picture::take(overlap(grow(text, reach, reach), *window));
     let (top, bottom) = picture.as_ref().map_or((None, None), |p| p.border(&text));
+    let rect = overlap(frame(text, &parents, top, bottom, scale), *window);
+    let (rect, radius) = picture.as_ref().map_or((rect, None), |p| p.outline(rect, scale));
+    let radius = radius.unwrap_or(12.0 * scale);
     Some(Place {
-        rect: overlap(frame(text, &parents, top, bottom, scale), *window),
+        rect,
         scale,
+        radius,
         on_dark: picture.is_some_and(|p| p.is_dark(&text)),
     })
 }
@@ -175,7 +180,8 @@ unsafe fn from_control(hwnd: HWND, window: &RECT, scale: f32) -> Option<Place> {
     if !is_usable(&rect) || w * 100 >= ww * 95 && h * 100 >= wh * 85 {
         return None;
     }
-    Some(Place { rect, scale, on_dark: Picture::take(rect).is_some_and(|p| p.is_dark(&rect)) })
+    let on_dark = Picture::take(rect).is_some_and(|p| p.is_dark(&rect));
+    Some(Place { rect, scale, radius: 4.0 * scale, on_dark })
 }
 
 pub fn find(hwnd: HWND) -> Option<Place> {

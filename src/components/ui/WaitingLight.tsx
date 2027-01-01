@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { AppearanceConfig } from "../../lib/types";
 
-/** With the fade-out this is one quick sweep: enough to notice, and out of the way again */
+/** The light has come up fully. A quick answer lets it go out right then. */
 const MIN_SHOW_MS = 600;
 /** Matches the opacity transition of `.waiting-light` */
-const FADE_OUT_MS = 300;
+const FADE_OUT_MS = 800;
 
 export function isHexColor(value: string): boolean {
   return /^#[0-9a-f]{6}$/i.test(value);
@@ -20,7 +20,7 @@ interface WaitingLightProps {
 
 /**
  * Colored light around the border of the nearest positioned parent while a translation is awaited.
- * It only decorates: the translation shows as soon as it is there, while the light finishes its sweep.
+ * It only decorates: the translation shows as soon as it is there, while the light dies away.
  * Nothing is left on the page when idle, so it costs nothing then.
  */
 export const WaitingLight: React.FC<WaitingLightProps> = ({ active, radius, appearance }) => {
