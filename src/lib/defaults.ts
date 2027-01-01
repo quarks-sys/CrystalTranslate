@@ -35,7 +35,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     globalToggleHotkey: "Ctrl+Alt+T",
     captureMethod: "uia_then_clipboard",
     restoreClipboard: true,
-    autoReplaceSelection: false,
+    directReplace: true,
     tapHoldKeyTranslate: true,
     undoHotkey: "Ctrl+Z",
     rightClickUndoReplace: false,

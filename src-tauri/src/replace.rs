@@ -1,0 +1,152 @@
+//! The main flow: the selected text turns into its translation in place, like an input method.
+
+use crate::capture::{self, clipboard, uia};
+use crate::engines::run_translation;
+use crate::hook::{arm_undo, input_count};
+use crate::lang::{detect_language, router::direct_target};
+use crate::{AppState, LastReplaceRecord};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_notification::NotificationExt;
+
+const MAX_CHARS: usize = 3000;
+
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+struct BusyGuard;
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Whitespace around the selection must survive, or lines and words would be joined
+fn split_whitespace(text: &str) -> (&str, &str, &str) {
+    let core = text.trim();
+    let start = text.len() - text.trim_start().len();
+    (&text[..start], core, &text[start + core.len()..])
+}
+
+pub async fn translate_in_place(app: &AppHandle, target_override: Option<String>) {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _busy = BusyGuard;
+    match run(app, target_override).await {
+        Ok(step) => eprintln!("[replace] {step}"),
+        Err(message) => {
+            eprintln!("[replace] stopped: {message}");
+            let _ = app
+                .notification()
+                .builder()
+                .title("晶译")
+                .body(message)
+                .show();
+        }
+    }
+}
+
+async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    let cfg = state.config.read().clone();
+    let window = capture::get_foreground_info();
+    if !cfg.trigger.enabled || capture::should_ignore_foreground(&window, &cfg.trigger) {
+        return Ok(format!("skipped in {}", window.process_name));
+    }
+    let inputs = input_count();
+    let keep = cfg.trigger.restore_clipboard;
+    let started = Instant::now();
+
+    let ctrl_insert = capture::hosts_terminal(&window.process_name);
+    let selected = blocking(move || {
+        if uia::focus_is_password() {
+            return Err("这是密码框，不会翻译".into());
+        }
+        clipboard::copy_selection(ctrl_insert, keep)
+    })
+    .await?
+    .unwrap_or_default();
+    let copied_ms = started.elapsed().as_millis();
+    let (before, core, after) = split_whitespace(&selected);
+    if core.is_empty() {
+        return Err("没有取到选中的文字，请先选中再按快捷键".into());
+    }
+    let chars = core.chars().count();
+    if chars > MAX_CHARS {
+        return Err(format!("选中了 {chars} 个字，一次最多 {MAX_CHARS} 个，请分段翻译"));
+    }
+
+    let target = target_override
+        .filter(|t| t != "both")
+        .unwrap_or_else(|| direct_target(detect_language(core), &cfg.routing));
+    let response = run_translation(
+        app,
+        &cfg,
+        &state.storage,
+        None,
+        core,
+        Some(&target),
+        None,
+        &window.process_name,
+        true,
+    )
+    .await;
+    let translated = response
+        .results
+        .iter()
+        .find(|r| r.error.is_none() && !r.translated_text.trim().is_empty())
+        .map(|r| r.translated_text.trim().to_string())
+        .ok_or_else(|| {
+            let reason = response.results.iter().find_map(|r| r.error.clone());
+            format!("翻译失败，原文没有改动。{}", reason.unwrap_or_default())
+        })?;
+    let translated_ms = started.elapsed().as_millis();
+    if translated == core {
+        return Err("译文和原文相同，没有改动".into());
+    }
+    let replacement = format!("{before}{translated}{after}");
+
+    let moved_on = input_count() != inputs || capture::get_foreground_info().hwnd != window.hwnd;
+    if moved_on || capture::is_terminal(&window.process_name) {
+        let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        cb.set_text(translated).map_err(|e| e.to_string())?;
+        return Err("译文已复制，按 Ctrl+V 粘贴（没有直接替换，以免改错地方）".into());
+    }
+
+    *state.last_source_hwnd.write() = window.hwnd;
+    *state.last_replace.write() = Some(LastReplaceRecord {
+        original_text: selected.clone(),
+        translated_text: translated,
+        target_hwnd: window.hwnd,
+    });
+    // Armed before pasting: the user may press undo while the clipboard is still being restored
+    arm_undo(cfg.trigger.right_click_undo_window_secs, window.hwnd);
+    blocking(move || clipboard::paste_text(&replacement, keep)).await?;
+    Ok(format!(
+        "replaced in {}: copy {copied_ms} ms, translate {} ms",
+        window.process_name,
+        translated_ms - copied_ms
+    ))
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_whitespace;
+
+    #[test]
+    fn keeps_surrounding_whitespace() {
+        assert_eq!(split_whitespace("  你好\r\n"), ("  ", "你好", "\r\n"));
+        assert_eq!(split_whitespace("你好"), ("", "你好", ""));
+        assert_eq!(split_whitespace(" \n"), (" \n", "", ""));
+    }
+}

@@ -127,14 +127,19 @@ pub fn should_ignore_foreground(info: &ForegroundInfo, cfg: &TriggerConfig) -> b
     false
 }
 
-/// Terminals, and editors with a built-in terminal, where Ctrl+C can interrupt a program
-fn hosts_terminal(process_name: &str) -> bool {
-    const NAMES: [&str; 14] = [
+/// Pasting here types into a command line and may run it
+pub fn is_terminal(process_name: &str) -> bool {
+    const NAMES: [&str; 10] = [
         "windowsterminal.exe", "openconsole.exe", "conhost.exe", "cmd.exe", "powershell.exe",
-        "pwsh.exe", "mintty.exe", "wezterm-gui.exe", "alacritty.exe", "tabby.exe", "code.exe",
-        "cursor.exe", "windsurf.exe", "antigravity.exe",
+        "pwsh.exe", "mintty.exe", "wezterm-gui.exe", "alacritty.exe", "tabby.exe",
     ];
     NAMES.contains(&process_name.to_lowercase().as_str())
+}
+
+/// Terminals, and editors with a built-in terminal, where Ctrl+C can interrupt a program
+pub fn hosts_terminal(process_name: &str) -> bool {
+    const EDITORS: [&str; 4] = ["code.exe", "cursor.exe", "windsurf.exe", "antigravity.exe"];
+    is_terminal(process_name) || EDITORS.contains(&process_name.to_lowercase().as_str())
 }
 
 /// Two-stage selection capture:
@@ -163,10 +168,7 @@ pub fn capture_selected_text(cfg: &TriggerConfig) -> Option<CaptureResult> {
         }
     }
 
-    if let Some(text) = clipboard::try_get_selected_text_clipboard(
-        cfg.restore_clipboard,
-        hosts_terminal(&fg.process_name),
-    ) {
+    if let Ok(Some(text)) = clipboard::copy_selection(hosts_terminal(&fg.process_name), cfg.restore_clipboard) {
         let cleaned = text.trim().to_string();
         if !cleaned.is_empty() {
             return Some(CaptureResult {

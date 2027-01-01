@@ -124,7 +124,7 @@ export const PopupApp: React.FC = () => {
   }, [replaceStage, flashNote]);
 
   const executeTranslate = useCallback(
-    async (text: string, mode: QuickTarget, appName?: string, allowAutoReplace = false) => {
+    async (text: string, mode: QuickTarget, appName?: string) => {
       const clean = text.trim();
       if (!clean) return;
       setLoading(true);
@@ -165,9 +165,6 @@ export const PopupApp: React.FC = () => {
         setResponse(demoRes);
         setDetectedLabel("简体中文");
         setLoading(false);
-        if (allowAutoReplace && configRef.current.trigger.autoReplaceSelection) {
-          void performReplace(clean, demoRes.results[0].translatedText);
-        }
         return;
       }
 
@@ -180,11 +177,6 @@ export const PopupApp: React.FC = () => {
         });
         setResponse(res);
         setDetectedLabel(res.detectedLabel);
-
-        const firstOk = res.results.find((r) => !r.error && r.translatedText.trim());
-        if (allowAutoReplace && configRef.current.trigger.autoReplaceSelection && firstOk) {
-          await performReplace(clean, firstOk.translatedText);
-        }
       } catch (e) {
         setResponse({
           requestId: "err",
@@ -209,14 +201,14 @@ export const PopupApp: React.FC = () => {
         setLoading(false);
       }
     },
-    [sourceApp, performReplace]
+    [sourceApp]
   );
 
   // Listen for Rust config, trigger, stream, and right-click undo events
   useEffect(() => {
     if (!isTauriRuntime()) {
       setSourceText("按住快捷键并选取文字，即刻享受丝滑液态玻璃划词翻译。");
-      void executeTranslate("按住快捷键并选取文字，即刻享受丝滑液态玻璃划词翻译。", "auto", "", false);
+      void executeTranslate("按住快捷键并选取文字，即刻享受丝滑液态玻璃划词翻译。", "auto", "");
       return;
     }
 
@@ -231,7 +223,7 @@ export const PopupApp: React.FC = () => {
       setTargetMode(mode);
       setCopiedIdx(null);
       setSettingsOpen(false);
-      void executeTranslate(payload.sourceText, mode, payload.sourceApp || "", true);
+      void executeTranslate(payload.sourceText, mode, payload.sourceApp || "");
     });
     const u3 = onStreamChunk((chunk) => {
       const key = `${chunk.engineId}::${chunk.targetLang}`;
@@ -317,7 +309,7 @@ export const PopupApp: React.FC = () => {
 
   const handleQuickTarget = (next: QuickTarget) => {
     setTargetMode(next);
-    void executeTranslate(sourceText, next, sourceApp, false);
+    void executeTranslate(sourceText, next, sourceApp);
   };
 
   const handleClosePopup = useCallback(async () => {
@@ -505,17 +497,17 @@ export const PopupApp: React.FC = () => {
             </div>
 
             <div className="flex items-center justify-between text-[12px]">
-              <span style={{ color: "var(--text2)" }}>划词翻译后自动替换原句</span>
+              <span style={{ color: "var(--text2)" }}>划词后直接替换，不弹卡片</span>
               <Switch
                 size="sm"
-                checked={config.trigger.autoReplaceSelection}
-                onChange={(autoReplaceSelection) =>
+                checked={config.trigger.directReplace}
+                onChange={(directReplace) =>
                   persistConfig({
                     ...config,
-                    trigger: { ...config.trigger, autoReplaceSelection },
+                    trigger: { ...config.trigger, directReplace },
                   })
                 }
-                ariaLabel="划词翻译后自动替换原句"
+                ariaLabel="划词后直接替换，不弹卡片"
               />
             </div>
 
@@ -625,7 +617,7 @@ export const PopupApp: React.FC = () => {
                         ...config,
                         engines: { ...config.engines, primaryEngine: eng.id },
                       });
-                      void executeTranslate(sourceText, targetMode, sourceApp, false);
+                      void executeTranslate(sourceText, targetMode, sourceApp);
                     }}
                     className="px-1.5 py-0.5 text-[11px] font-medium cursor-pointer"
                     style={{

@@ -69,9 +69,35 @@ pub fn resolve_targets(
     }
 }
 
+/// Single target for in-place replacement: everything becomes English, and English becomes Chinese.
+pub fn direct_target(detected: DetectedLang, routing: &RoutingConfig) -> String {
+    match detected {
+        DetectedLang::En => routing.english_target.clone(),
+        DetectedLang::ZhHans | DetectedLang::ZhNeutral
+            if routing.simplified_target.starts_with("zh") =>
+        {
+            routing.traditional_variant.clone()
+        }
+        _ => "en".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_replacement_has_one_target() {
+        let mut r = RoutingConfig::default();
+        for lang in [DetectedLang::ZhHans, DetectedLang::ZhNeutral, DetectedLang::ZhHant, DetectedLang::Other] {
+            assert_eq!(direct_target(lang, &r), "en");
+        }
+        assert_eq!(direct_target(DetectedLang::En, &r), "zh-Hans");
+        r.simplified_target = "both".into();
+        assert_eq!(direct_target(DetectedLang::ZhHans, &r), "en");
+        r.simplified_target = "zh-Hant".into();
+        assert_eq!(direct_target(DetectedLang::ZhHans, &r), "zh-TW");
+    }
 
     #[test]
     fn routes_bidirectional_defaults() {

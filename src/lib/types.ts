@@ -87,7 +87,7 @@ export interface TriggerConfig {
   globalToggleHotkey: string;
   captureMethod: "uia_then_clipboard" | "clipboard_only";
   restoreClipboard: boolean;
-  autoReplaceSelection: boolean;
+  directReplace: boolean;
   tapHoldKeyTranslate: boolean;
   undoHotkey: string;
   rightClickUndoReplace: boolean;

@@ -3,6 +3,7 @@ pub mod config;
 pub mod engines;
 pub mod hook;
 pub mod lang;
+pub mod replace;
 pub mod resources;
 pub mod storage;
 pub mod window;
@@ -491,7 +492,8 @@ fn replace_selection_with_text(
         )
     };
 
-    capture::clipboard::paste_text_into_window(&translated_text, target_hwnd, restore_cb)?;
+    capture::clipboard::focus_window(target_hwnd);
+    capture::clipboard::paste_text(&translated_text, restore_cb)?;
 
     *state.last_replace.write() = Some(LastReplaceRecord {
         original_text,
@@ -583,6 +585,7 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let default_dir = app
                 .path()
@@ -776,6 +779,11 @@ pub fn run() {
                         } => {
                             let app_inner = app_handle_hook.clone();
                             tauri::async_runtime::spawn(async move {
+                                let st = app_inner.state::<AppState>();
+                                if st.config.read().trigger.direct_replace {
+                                    replace::translate_in_place(&app_inner, target_override).await;
+                                    return;
+                                }
                                 trigger_capture_and_popup(
                                     &app_inner,
                                     Some((cursor_x, cursor_y)),

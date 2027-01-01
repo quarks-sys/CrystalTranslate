@@ -142,7 +142,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <PortalTooltip
             content={
               globalEnabled
-                ? `按住 ${holdKeyLabel} + 鼠标划词即译`
+                ? `选中文字，按 ${holdKeyLabel} 翻译`
                 : "全局划词监听已暂停"
             }
             side="right"

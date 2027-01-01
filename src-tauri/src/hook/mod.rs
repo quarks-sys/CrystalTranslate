@@ -85,7 +85,22 @@ static SWALLOW_KEYUP_VK: AtomicU32 = AtomicU32::new(0);
 static LAST_LEFT_UP_MS: AtomicU64 = AtomicU64::new(0);
 static LEFT_DOWN_X: AtomicI32 = AtomicI32::new(0);
 static LEFT_DOWN_Y: AtomicI32 = AtomicI32::new(0);
+static INPUT_COUNT: AtomicU64 = AtomicU64::new(0);
 static TAP: Mutex<TapTracker> = Mutex::new(TapTracker::new());
+
+/// Counts real key presses and mouse clicks. If it changes while a translation is running,
+/// the selection may be gone and pasting would land in the wrong place.
+pub fn input_count() -> u64 {
+    INPUT_COUNT.load(Ordering::SeqCst)
+}
+
+/// Debug builds can accept simulated keys, so the whole flow can be tested end to end.
+#[cfg(windows)]
+fn accepts_simulated_input() -> bool {
+    static ACCEPT: OnceLock<bool> = OnceLock::new();
+    cfg!(debug_assertions)
+        && *ACCEPT.get_or_init(|| std::env::var_os("CRYSTAL_TEST_INPUT").is_some())
+}
 
 fn current_epoch_ms() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -243,13 +258,19 @@ unsafe extern "system" fn keyboard_hook_proc(
     if n_code >= 0 {
         let kb = *(l_param.0 as *const KBDLLHOOKSTRUCT);
         // Ignore our own injected events (0x10 = LLKHF_INJECTED)
-        if kb.dwExtraInfo == SYNTHETIC_EXTRA_INFO || (kb.flags.0 & 0x10) != 0 {
+        if kb.dwExtraInfo == SYNTHETIC_EXTRA_INFO
+            || (kb.flags.0 & 0x10) != 0 && !accepts_simulated_input()
+        {
             return CallNextHookEx(None, n_code, w_param, l_param);
         }
 
         let msg = w_param.0 as u32;
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+
+        if is_down && !is_modifier_vk(kb.vkCode) {
+            INPUT_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
 
         // Always allow Esc to dismiss the floating popup globally even when unfocused
         if is_down && kb.vkCode == 0x1B && crate::window::popup::is_popup_visible() {
@@ -419,6 +440,9 @@ unsafe extern "system" fn mouse_hook_proc(
             return windows::Win32::Foundation::LRESULT(1);
         }
 
+        if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
+            INPUT_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
         if msg != WM_MOUSEMOVE {
             TAP.lock().mouse_activity();
         }

@@ -55,3 +55,28 @@ pub fn try_get_selected_text_uia() -> Option<String> {
     #[cfg(not(windows))]
     None
 }
+
+/// Whether the focused control is a password box that Windows can recognize
+pub fn focus_is_password() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+            COINIT_APARTMENTTHREADED,
+        };
+        use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+
+        let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let result = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+            .and_then(|automation| automation.GetFocusedElement())
+            .and_then(|element| element.CurrentIsPassword())
+            .is_ok_and(|b| b.as_bool());
+        if initialized {
+            CoUninitialize();
+        }
+        result
+    }
+
+    #[cfg(not(windows))]
+    false
+}

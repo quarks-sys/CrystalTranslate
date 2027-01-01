@@ -165,7 +165,7 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
             icon={<MousePointerClick size={15} />}
             tone="lavender"
             title="按住键 + 鼠标双击单词自动译"
-            description="查英文单词或短语时，按住触发键双击即可瞬时弹出音标与释义"
+            description="按住触发键双击一个词，直接翻译这个词"
             checked={config.trigger.enableDoubleClickSelect}
             onChange={(enableDoubleClickSelect) => patchTrigger({ enableDoubleClickSelect })}
           />
@@ -188,18 +188,18 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
           <SettingToggleRow
             icon={<Keyboard size={15} />}
             tone="lavender"
-            title="同时兼容「先选词、再按热键」模式"
-            description="不按住快捷键时，先用鼠标常规选中文字再按组合热键也能触发"
+            title="用快捷键打开悬浮卡查看译文"
+            description="适合网页等不能修改的文字：先选中，再按下方的快捷键"
             checked={config.trigger.enableSelectThenHotkey}
             onChange={(enableSelectThenHotkey) => patchTrigger({ enableSelectThenHotkey })}
           />
           <SettingToggleRow
             icon={<Replace size={15} />}
             tone="success"
-            title="划词翻译后自动替换原句"
-            description="在输入框/编辑器选词后直接原地替换为译文；悬浮窗内也可随时一键切换"
-            checked={config.trigger.autoReplaceSelection}
-            onChange={(autoReplaceSelection) => patchTrigger({ autoReplaceSelection })}
+            title="划词后原地变成译文（推荐）"
+            description="像输入法一样直接改写选中的文字，不弹窗；关闭后改为弹出悬浮卡"
+            checked={config.trigger.directReplace}
+            onChange={(directReplace) => patchTrigger({ directReplace })}
           />
           <SettingToggleRow
             icon={<Undo2 size={15} />}
@@ -231,9 +231,9 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
             />
           </div>
           <div className="space-y-1.5">
-            <label className="type-label block">先选词后翻译热键</label>
+            <label className="type-label block">悬浮卡查看译文快捷键</label>
             <HotkeyInput
-              ariaLabel="先选词后翻译热键"
+              ariaLabel="悬浮卡查看译文快捷键"
               disabled={!config.trigger.enableSelectThenHotkey}
               value={config.trigger.selectThenHotkey}
               onChange={(selectThenHotkey) => patchTrigger({ selectThenHotkey })}
@@ -275,9 +275,9 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
             value={config.routing.simplifiedTarget}
             onChange={(simplifiedTarget) => patchRouting({ simplifiedTarget })}
             options={[
-              { value: "en", label: "译为英文（悬浮卡一键切繁体）" },
-              { value: "zh-Hant", label: "转为繁体中文（悬浮卡一键切英文）" },
-              { value: "both", label: "双栏同显（英文 + 繁体中文）" },
+              { value: "en", label: "译为英文" },
+              { value: "zh-Hant", label: "转为繁体中文" },
+              { value: "both", label: "英文 + 繁体（仅悬浮卡）" },
             ]}
           />
         </div>
@@ -375,8 +375,8 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
           <div className="flex flex-col justify-center">
             <SettingToggleRow
               icon={<ClipboardCheck size={15} />}
-              title="回退复制后自动还原原剪贴板内容"
-              description="不覆盖你之前复制的重要文字"
+              title="翻译后还原剪贴板"
+              description="你之前复制的文字、图片和文件都会保留"
               checked={config.trigger.restoreClipboard}
               onChange={(restoreClipboard) => patchTrigger({ restoreClipboard })}
             />

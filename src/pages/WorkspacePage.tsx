@@ -241,7 +241,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   border: "1px solid var(--line-subtle)",
                 }}
               >
-                按住 {holdKeyLabel} + 鼠标选词即译
+                选中文字，按 {holdKeyLabel} 变成英文
               </span>
             </div>
 
@@ -556,7 +556,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   准备就绪，等待翻译
                 </p>
                 <p className="type-caption">
-                  或者在任意浏览器、文档、聊天软件中按住 {holdKeyLabel} 并拖选文字即可触发
+                  或者在任意输入框里选中文字，按一下 {holdKeyLabel} 就会变成英文
                 </p>
               </div>
             )}
