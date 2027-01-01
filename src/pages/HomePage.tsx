@@ -77,7 +77,8 @@ export const HomePage: React.FC<HomePageProps> = ({
             className="w-[240px]!"
             value={trigger.holdKey}
             onChange={(holdKey) => onUpdateConfig({ ...config, trigger: { ...trigger, holdKey } })}
-            options={HOLD_KEY_OPTIONS}
+            // The second trigger key is taken; the same key cannot mean two languages
+            options={HOLD_KEY_OPTIONS.filter((o) => o.value !== trigger.secondaryHoldKey)}
           />
         </SettingRow>
         <SettingRow title="中文翻译成">

@@ -1,7 +1,7 @@
 pub mod keys;
 
 use crate::config::TriggerConfig;
-use keys::{is_modifier_vk, parse_combo, supports_tap, KeyCombo, TapTracker};
+use keys::{is_modifier_vk, parse_combo, pick_trigger, supports_tap, KeyCombo, TapTracker, Trigger};
 use parking_lot::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -40,6 +40,7 @@ pub struct HookSettings {
     pub drag_min_distance_px: i32,
     pub suppress_alt_menu: bool,
     pub tap_translate: bool,
+    pub secondary_tap_translate: bool,
     pub right_click_undo: bool,
     pub undo_combo: Option<KeyCombo>,
 }
@@ -56,6 +57,8 @@ impl From<&TriggerConfig> for HookSettings {
             drag_min_distance_px: cfg.drag_min_distance_px.max(2),
             suppress_alt_menu: cfg.suppress_alt_menu,
             tap_translate: cfg.tap_hold_key_translate && supports_tap(&cfg.hold_key),
+            secondary_tap_translate: cfg.tap_hold_key_translate
+                && supports_tap(&cfg.secondary_hold_key),
             right_click_undo: cfg.right_click_undo_replace,
             undo_combo: parse_combo(&cfg.undo_hotkey),
         }
@@ -221,6 +224,27 @@ fn release_alt_without_menu(alt_vk: u32) {
 }
 
 #[cfg(windows)]
+fn tap_caps_lock() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_CAPITAL,
+                wScan: 0x3A,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: SYNTHETIC_EXTRA_INFO,
+            },
+        },
+    };
+    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(windows)]
 fn current_mods() -> u8 {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0 };
@@ -319,63 +343,65 @@ unsafe extern "system" fn keyboard_hook_proc(
                         }
                     }
 
-                    let match_primary = vk_matches_key(kb.vkCode, &cfg.hold_key);
-                    let match_secondary = cfg.secondary_hold_key != "none"
-                        && vk_matches_key(kb.vkCode, &cfg.secondary_hold_key);
-
-                    if !match_primary && is_down {
-                        TAP.other_key_down(kb.vkCode, mods);
-                    }
-
-                    if match_primary {
-                        let was_held = PRIMARY_HELD.swap(is_down, Ordering::SeqCst);
-                        if is_down && !was_held {
-                            TAP.trigger_down(now_ms(), mods);
+                    let matching = |key: &'_ str| vk_matches_key(kb.vkCode, key);
+                    let trigger = pick_trigger(
+                        Some(cfg.hold_key.as_str()).filter(|k| matching(k)),
+                        Some(cfg.secondary_hold_key.as_str()).filter(|k| matching(k)),
+                    );
+                    let Some(trigger) = trigger else {
+                        if is_down {
+                            TAP.other_key_down(kb.vkCode, mods);
                         }
-                        if is_up {
-                            let is_alt = cfg.hold_key == "alt" || cfg.hold_key == "right_alt";
-                            if TAP.trigger_up(now_ms()) && cfg.tap_translate {
-                                let mut pt = windows::Win32::Foundation::POINT::default();
-                                let _ = GetCursorPos(&mut pt);
-                                if let Some(tx) = SENDER.get() {
-                                    let _ = tx.send(HookEvent::SelectionTriggered {
-                                        cursor_x: pt.x,
-                                        cursor_y: pt.y,
-                                        target_override: None,
-                                        held_key: cfg.hold_key.clone(),
-                                    });
-                                }
-                                if is_alt {
-                                    TRIGGERED_DURING_ALT.store(true, Ordering::SeqCst);
-                                }
+                        return CallNextHookEx(None, n_code, w_param, l_param);
+                    };
+                    let (key, held, may_tap, target) = match trigger {
+                        Trigger::Primary => {
+                            (&cfg.hold_key, &PRIMARY_HELD, cfg.tap_translate, None)
+                        }
+                        Trigger::Secondary => (
+                            &cfg.secondary_hold_key,
+                            &SECONDARY_HELD,
+                            cfg.secondary_tap_translate,
+                            Some(&cfg.secondary_target),
+                        ),
+                    };
+
+                    let was_held = held.swap(is_down, Ordering::SeqCst);
+                    if is_down && !was_held {
+                        TAP.trigger_down(now_ms(), mods);
+                    }
+                    if is_up {
+                        let is_alt = key == "alt" || key == "right_alt";
+                        if TAP.trigger_up(now_ms()) && may_tap {
+                            let mut pt = windows::Win32::Foundation::POINT::default();
+                            let _ = GetCursorPos(&mut pt);
+                            if let Some(tx) = SENDER.get() {
+                                let _ = tx.send(HookEvent::SelectionTriggered {
+                                    cursor_x: pt.x,
+                                    cursor_y: pt.y,
+                                    target_override: target.cloned(),
+                                    held_key: key.clone(),
+                                });
                             }
-                            if is_alt
-                                && TRIGGERED_DURING_ALT.swap(false, Ordering::SeqCst)
-                                && cfg.suppress_alt_menu
-                            {
-                                release_alt_without_menu(kb.vkCode);
-                                return windows::Win32::Foundation::LRESULT(1);
-                            }
-                            if cfg.hold_key == "caps_lock"
-                                && TRIGGERED_DURING_CAPS.swap(false, Ordering::SeqCst)
-                            {
-                                // Swallow CapsLock keyup after a selection gesture to keep Caps state intact
-                                return windows::Win32::Foundation::LRESULT(1);
+                            if is_alt {
+                                TRIGGERED_DURING_ALT.store(true, Ordering::SeqCst);
                             }
                         }
-                    }
-
-                    if match_secondary {
-                        SECONDARY_HELD.store(is_down, Ordering::SeqCst);
-                        if is_up
-                            && (cfg.secondary_hold_key == "alt"
-                                || cfg.secondary_hold_key == "right_alt")
-                            && cfg.suppress_alt_menu
+                        if is_alt
                             && TRIGGERED_DURING_ALT.swap(false, Ordering::SeqCst)
+                            && cfg.suppress_alt_menu
                         {
                             release_alt_without_menu(kb.vkCode);
                             return windows::Win32::Foundation::LRESULT(1);
                         }
+                    }
+                    if key == "caps_lock" {
+                        // Windows switches the case on the key press, before we know whether a
+                        // selection follows. So hold it back, and switch on release if none did.
+                        if is_up && !TRIGGERED_DURING_CAPS.swap(false, Ordering::SeqCst) {
+                            tap_caps_lock();
+                        }
+                        return windows::Win32::Foundation::LRESULT(1);
                     }
                 }
             }
@@ -396,7 +422,9 @@ unsafe extern "system" fn mouse_hook_proc(
     if n_code >= 0 {
         let ms = *(l_param.0 as *const MSLLHOOKSTRUCT);
         // Ignore injected mouse events (0x01 = LLMHF_INJECTED)
-        if ms.dwExtraInfo == SYNTHETIC_EXTRA_INFO || (ms.flags & 0x01) != 0 {
+        if ms.dwExtraInfo == SYNTHETIC_EXTRA_INFO
+            || (ms.flags & 0x01) != 0 && !accepts_simulated_input()
+        {
             return CallNextHookEx(None, n_code, w_param, l_param);
         }
 

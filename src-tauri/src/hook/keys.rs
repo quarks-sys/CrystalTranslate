@@ -65,6 +65,25 @@ pub fn supports_tap(hold_key: &str) -> bool {
     matches!(hold_key, "alt" | "right_alt" | "ctrl" | "right_ctrl")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    Primary,
+    Secondary,
+}
+
+/// Which trigger a key belongs to. "alt" also covers the right Alt key, so when both match,
+/// the one that names a side wins. Otherwise "Alt" plus "right Alt" could never work together.
+pub fn pick_trigger(primary: Option<&str>, secondary: Option<&str>) -> Option<Trigger> {
+    match (primary, secondary) {
+        (Some(p), Some(s)) if s.starts_with("right_") && !p.starts_with("right_") => {
+            Some(Trigger::Secondary)
+        }
+        (Some(_), _) => Some(Trigger::Primary),
+        (None, Some(_)) => Some(Trigger::Secondary),
+        (None, None) => None,
+    }
+}
+
 /// Remembers whether text was probably just selected, and whether the trigger key
 /// was tapped alone. Without a recent selection a tap keeps its normal meaning.
 /// Uses atomics because the low-level hook callbacks must never wait for a lock.
@@ -142,6 +161,20 @@ mod tests {
         for bad in ["", "Z", "Shift+Z", "Ctrl", "Ctrl+Z+X", "Ctrl+F25", "Ctrl+撤"] {
             assert_eq!(parse_combo(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn overlapping_trigger_keys_are_told_apart() {
+        use Trigger::*;
+        // Right Alt pressed
+        assert_eq!(pick_trigger(Some("alt"), Some("right_alt")), Some(Secondary));
+        assert_eq!(pick_trigger(Some("right_alt"), Some("alt")), Some(Primary));
+        // Left Alt pressed
+        assert_eq!(pick_trigger(Some("alt"), None), Some(Primary));
+        assert_eq!(pick_trigger(None, Some("alt")), Some(Secondary));
+        // The same key twice: the first setting wins
+        assert_eq!(pick_trigger(Some("ctrl"), Some("ctrl")), Some(Primary));
+        assert_eq!(pick_trigger(None, None), None);
     }
 
     fn selected() -> TapTracker {

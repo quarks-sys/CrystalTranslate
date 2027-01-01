@@ -49,7 +49,23 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
       return taken ? `${next} 已被本页另一个快捷键使用` : null;
     };
   const holdKeyLabel = formatHoldKeyLabel(config.trigger.holdKey);
-  const canTap = canTapHoldKey(config.trigger.holdKey);
+  const { secondaryHoldKey, secondaryTarget, tapHoldKeyTranslate, directReplace } = config.trigger;
+  const secondaryOn = secondaryHoldKey !== "none";
+  const secondaryLabel = formatHoldKeyLabel(secondaryHoldKey);
+  const tapLabels = [
+    canTapHoldKey(config.trigger.holdKey) && holdKeyLabel,
+    secondaryOn && canTapHoldKey(secondaryHoldKey) && secondaryLabel,
+  ].filter(Boolean);
+  const secondaryHelp = !secondaryOn
+    ? "用另一个键直接翻译成指定语言，例如右 Alt 转繁体"
+    : [
+        canTapHoldKey(secondaryHoldKey) && tapHoldKeyTranslate
+          ? `选中文字后，单按一下 ${secondaryLabel}`
+          : `按住 ${secondaryLabel} 拖选文字，松手翻译`,
+        secondaryHoldKey.startsWith("right_") && "只认键盘右边的那个键",
+      ]
+        .filter(Boolean)
+        .join("；");
 
   const addBlacklist = () => {
     const clean = newBlacklistProc.trim();
@@ -77,11 +93,11 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
 
       <section className="crystal-surface px-5 pt-4 pb-1">
         <h2 className="type-section-title pb-2">触发方式</h2>
-        {canTap && (
+        {tapLabels.length > 0 && (
           <SettingToggleRow
-            title={`选中文字后，单按一下 ${holdKeyLabel} 翻译`}
+            title={`选中文字后，单按一下 ${tapLabels.join(" 或 ")} 翻译`}
             description="刚选过文字才生效，长按和 Alt+Tab 等组合键不会触发"
-            checked={config.trigger.tapHoldKeyTranslate}
+            checked={tapHoldKeyTranslate}
             onChange={(tapHoldKeyTranslate) => patchTrigger({ tapHoldKeyTranslate })}
           />
         )}
@@ -110,26 +126,32 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
           checked={config.trigger.suppressAltMenu}
           onChange={(suppressAltMenu) => patchTrigger({ suppressAltMenu })}
         />
-        <SettingRow title="第二个触发键（可选）" description="用另一个键直接翻译成指定语言，例如右 Alt 转繁体">
+        <SettingRow title="第二个触发键（可选）" description={secondaryHelp}>
           <div className="flex items-center gap-2">
-            {config.trigger.secondaryHoldKey !== "none" && (
+            {secondaryOn && (
               <PortalSelect<TargetLang>
                 className="w-[128px]!"
-                value={config.trigger.secondaryTarget}
+                value={secondaryTarget}
                 onChange={(secondaryTarget) => patchTrigger({ secondaryTarget })}
                 options={[
                   { value: "zh-TW", label: "繁体" },
                   { value: "en", label: "英文" },
                   { value: "zh-Hans", label: "简体" },
-                  { value: "both", label: "英文 + 繁体" },
+                  // Two languages at once only fit on the floating card
+                  ...(!directReplace || secondaryTarget === "both"
+                    ? [{ value: "both" as const, label: "英文 + 繁体" }]
+                    : []),
                 ]}
               />
             )}
             <PortalSelect<HoldTriggerKey | "none">
               className="w-[240px]!"
-              value={config.trigger.secondaryHoldKey}
+              value={secondaryHoldKey}
               onChange={(secondaryHoldKey) => patchTrigger({ secondaryHoldKey })}
-              options={[{ value: "none", label: "不启用" }, ...HOLD_KEY_OPTIONS]}
+              options={[
+                { value: "none", label: "不启用" },
+                ...HOLD_KEY_OPTIONS.filter((o) => o.value !== config.trigger.holdKey),
+              ]}
             />
           </div>
         </SettingRow>
