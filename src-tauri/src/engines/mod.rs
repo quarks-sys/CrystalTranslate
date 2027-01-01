@@ -110,47 +110,16 @@ async fn execute_single_engine(
 
     let result: Result<(String, String, Option<String>, Vec<DictEntry>), String> = match engine_id {
         "auto_hybrid" => {
-            // Smart multi-channel failover:
-            // - With active proxy: Google (GTX -> clients5) -> Bing CN (direct LLM NMT) -> MyMemory (direct)
-            // - Without proxy (direct China/LAN): Bing CN (direct LLM NMT) -> Google (GTX -> clients5) -> MyMemory (direct)
-            let client_res = online::build_http_client(&cfg.engines, 7);
-            let proxy_on = online::has_active_proxy(&cfg.engines);
+            // Google and Bing with a staggered start, whichever answers first; then MyMemory.
+            // Without a proxy Google is often unreachable, so Bing goes first.
             let mut errors: Vec<String> = Vec::new();
-            let mut outcome: Option<online::OnlineOutput> = None;
-
-            if proxy_on {
-                if let Ok(ref client) = client_res {
-                    match online::translate_google(client, text, target_code).await {
-                        Ok(out) => outcome = Some(out),
-                        Err(e) => errors.push(e),
-                    }
-                    if outcome.is_none() {
-                        match online::translate_bing(client, &cfg.engines, text, target_code).await {
-                            Ok(mut out) => {
-                                out.engine_label = format!("{} (自动切换)", out.engine_label);
-                                outcome = Some(out);
-                            }
-                            Err(e) => errors.push(e),
-                        }
-                    }
+            let mut outcome = match online::race_google_bing(&cfg.engines, text, target_code).await {
+                Ok(out) => Some(out),
+                Err(e) => {
+                    errors.extend(e);
+                    None
                 }
-            } else {
-                if let Ok(ref client) = client_res {
-                    match online::translate_bing(client, &cfg.engines, text, target_code).await {
-                        Ok(out) => outcome = Some(out),
-                        Err(e) => errors.push(e),
-                    }
-                    if outcome.is_none() {
-                        match online::translate_google(client, text, target_code).await {
-                            Ok(mut out) => {
-                                out.engine_label = format!("{} (自动切换)", out.engine_label);
-                                outcome = Some(out);
-                            }
-                            Err(e) => errors.push(e),
-                        }
-                    }
-                }
-            }
+            };
 
             if outcome.is_none() {
                 match online::translate_mymemory(text, detected.as_code(), target_code).await {
@@ -292,12 +261,14 @@ async fn execute_single_engine(
             };
             storage.cache_put(
                 cache_key,
+                text,
                 CachedTranslation {
                     translated_text: translated_text.clone(),
                     engine_label: engine_label.clone(),
                     phonetic: phonetic.clone(),
                     dict_json,
                 },
+                cfg.general.save_history,
             );
             EngineResult {
                 engine_id: engine_id.into(),

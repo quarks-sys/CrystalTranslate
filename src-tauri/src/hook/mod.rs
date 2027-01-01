@@ -20,6 +20,8 @@ pub enum HookEvent {
         y: i32,
     },
     EscapePressed,
+    /// Text was probably just selected, so a translation may follow
+    SelectionLikely,
     RightClickUndo,
     /// `native` means the target application received Ctrl+Z and undoes by itself
     HotkeyUndo {
@@ -483,8 +485,13 @@ unsafe extern "system" fn mouse_hook_proc(
                         let double = now_ms()
                             .saturating_sub(LAST_LEFT_UP_MS.swap(now_ms(), Ordering::SeqCst))
                             <= 480;
-                        TAP.lock()
-                            .left_click_finished(moved >= cfg.drag_min_distance_px || double);
+                        let selected = moved >= cfg.drag_min_distance_px || double;
+                        TAP.lock().left_click_finished(selected);
+                        if selected {
+                            if let Some(tx) = SENDER.get() {
+                                let _ = tx.send(HookEvent::SelectionLikely);
+                            }
+                        }
 
                         if DRAGGING.swap(false, Ordering::SeqCst) {
                             let sx = DRAG_START_X.load(Ordering::SeqCst);

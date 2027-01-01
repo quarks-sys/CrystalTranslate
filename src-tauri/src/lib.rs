@@ -270,7 +270,14 @@ fn save_config(
     config: AppConfig,
 ) -> Result<AppConfig, String> {
     save_config_to_disk(&state.data_dir, &config)?;
-    *state.config.write() = config.clone();
+    let previous = std::mem::replace(&mut *state.config.write(), config.clone());
+    // Cached translations came from the old engine and language settings
+    let affects_cache = |c: &AppConfig| {
+        serde_json::to_string(&(&c.engines, &c.routing, c.general.save_history)).ok()
+    };
+    if affects_cache(&previous) != affects_cache(&config) {
+        state.storage.clear_cache();
+    }
 
     update_hook_settings(&config.trigger);
     sync_tray_visuals(&state, config.trigger.enabled);
@@ -816,6 +823,9 @@ pub fn run() {
             let (tx, mut rx) = unbounded_channel::<HookEvent>();
             start_global_hooks(&initial_cfg.trigger, tx);
 
+            let engines = initial_cfg.engines.clone();
+            tauri::async_runtime::spawn(async move { engines::online::warm_up(&engines).await });
+
             let app_handle_hook = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(ev) = rx.recv().await {
@@ -882,6 +892,12 @@ pub fn run() {
                                 let st = app_inner.state::<AppState>();
                                 let via = if native { "native" } else { "hotkey" };
                                 let _ = perform_undo_last_replace(&app_inner, &st, via);
+                            });
+                        }
+                        HookEvent::SelectionLikely => {
+                            let cfg = app_handle_hook.state::<AppState>().config.read().clone();
+                            tauri::async_runtime::spawn(async move {
+                                engines::online::warm_up(&cfg.engines).await
                             });
                         }
                         HookEvent::RightClickUndo => {

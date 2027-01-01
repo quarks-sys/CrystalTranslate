@@ -222,12 +222,108 @@ fn map_mymemory_pair(detected_code: &str, target_code: &str) -> (&'static str, &
     (src, dst)
 }
 
+/// Wait this long for the first channel before asking the second one as well
+const PROXY_HEAD_START: Duration = Duration::from_millis(50);
+const DIRECT_HEAD_START: Duration = Duration::from_millis(600);
+
+/// Ask Google and Bing with a staggered start and take the first good answer.
+pub async fn race_google_bing(
+    cfg: &EnginesConfig,
+    text: &str,
+    target_code: &str,
+) -> Result<OnlineOutput, Vec<String>> {
+    let client = build_http_client(cfg, 7).map_err(|e| vec![e])?;
+    let google = {
+        let (client, text, target) = (client.clone(), text.to_string(), target_code.to_string());
+        async move { translate_google(&client, &text, &target).await }
+    };
+    let bing = {
+        let (cfg, text, target) = (cfg.clone(), text.to_string(), target_code.to_string());
+        async move { translate_bing(&client, &cfg, &text, &target).await }
+    };
+    if has_active_proxy(cfg) {
+        first_success(google, bing, PROXY_HEAD_START).await
+    } else {
+        first_success(bing, google, DIRECT_HEAD_START).await
+    }
+}
+
+/// Both run as tasks: cancelling the slower request would close its warm connection.
+async fn first_success<T: Send + 'static>(
+    first: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+    second: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+    head_start: Duration,
+) -> Result<T, Vec<String>> {
+    let flatten = |r: Result<Result<T, String>, tokio::task::JoinError>| {
+        r.unwrap_or_else(|e| Err(e.to_string()))
+    };
+    let mut first = tokio::spawn(first);
+    let early = tokio::time::timeout(head_start, &mut first).await;
+    let first_error = match early {
+        Ok(r) => match flatten(r) {
+            Ok(v) => return Ok(v),
+            Err(e) => Some(e),
+        },
+        Err(_) => None,
+    };
+    let mut second = tokio::spawn(second);
+    if let Some(e1) = first_error {
+        return flatten(second.await).map_err(|e2| vec![e1, e2]);
+    }
+    let (result, other) = tokio::select! {
+        r = &mut first => (flatten(r), second),
+        r = &mut second => (flatten(r), first),
+    };
+    match result {
+        Ok(v) => Ok(v),
+        Err(e1) => flatten(other.await).map_err(|e2| vec![e1, e2]),
+    }
+}
+
+/// Open connections shortly before they are needed. Sends no user text.
+pub async fn warm_up(cfg: &EnginesConfig) {
+    const INTERVAL: Duration = Duration::from_secs(50);
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if !matches!(cfg.primary_engine.as_str(), "auto_hybrid" | "google" | "bing") {
+        return;
+    }
+    {
+        let mut last = LAST.lock();
+        if last.is_some_and(|t| t.elapsed() < INTERVAL) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    let google = async {
+        if has_active_proxy(cfg) {
+            if let Ok(client) = build_http_client(cfg, 7) {
+                let _ = client.get("https://clients5.google.com/generate_204").send().await;
+            }
+        }
+    };
+    let bing = async {
+        if cfg.bing_azure_key.trim().is_empty() {
+            if let Ok(client) = build_direct_http_client(7) {
+                let _ = fetch_bing_web_session(&client).await;
+            }
+        }
+    };
+    tokio::join!(google, bing);
+}
+
 /// Google Translate with automatic GTX -> clients5 (dict-chrome-ex) fallback
 pub async fn translate_google(
     client: &Client,
     text: &str,
     target_code: &str,
 ) -> Result<OnlineOutput, String> {
+    // Only single words get phonetics and dictionary entries from GTX. Everything else uses the
+    // channel that is not rate-limited.
+    if text.split_whitespace().count() > 1 || !text.is_ascii() {
+        if let Ok(out) = translate_google_clients5(client, text, target_code).await {
+            return Ok(out);
+        }
+    }
     let limited = GTX_LIMITED_AT.lock().is_some_and(|t| t.elapsed() < GTX_PAUSE);
     let gtx = if limited {
         Err("Google GTX 限流中，已跳过".to_string())
@@ -712,6 +808,24 @@ pub async fn translate_deepl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn answer(ms: u64, r: Result<&'static str, &str>) -> Result<&'static str, String> {
+        let r = r.map_err(String::from);
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        r
+    }
+
+    #[tokio::test]
+    async fn race_takes_the_first_good_answer() {
+        let start = Duration::from_millis(30);
+        let run = |a, b| first_success(a, b, start);
+        assert_eq!(run(answer(5, Ok("a")), answer(0, Ok("b"))).await, Ok("a"));
+        assert_eq!(run(answer(400, Ok("a")), answer(5, Ok("b"))).await, Ok("b"));
+        assert_eq!(run(answer(5, Err("x")), answer(5, Ok("b"))).await, Ok("b"));
+        assert_eq!(run(answer(80, Ok("a")), answer(5, Err("y"))).await, Ok("a"));
+        let both = run(answer(5, Err("x")), answer(5, Err("y"))).await;
+        assert_eq!(both, Err(vec!["x".to_string(), "y".to_string()]));
+    }
 
     #[tokio::test]
     #[ignore]
