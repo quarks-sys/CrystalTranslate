@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { ChevronRight } from "lucide-react";
-import { AppConfig, HoldTriggerKey } from "../lib/types";
-import { HOLD_KEY_OPTIONS } from "../lib/defaults";
+import { AppConfig, HoldTriggerKey, SimplifiedTargetMode } from "../lib/types";
+import { CHINESE_TARGETS, HOLD_KEY_OPTIONS } from "../lib/defaults";
 import { PracticeBox } from "../components/home/PracticeBox";
 import { RecentList } from "../components/home/RecentList";
 import { Button } from "../components/ui/Button";
@@ -15,6 +15,7 @@ interface HomePageProps {
   onToggleEnabled: (enabled: boolean) => void;
   onOpenAdvanced: () => void;
   onOpenHistory: () => void;
+  onOpenDiagnosis: () => void;
   onToast: (message: string, tone?: "accent" | "success" | "warning" | "danger") => void;
 }
 
@@ -24,6 +25,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onToggleEnabled,
   onOpenAdvanced,
   onOpenHistory,
+  onOpenDiagnosis,
   onToast,
 }) => {
   const { trigger, routing, general } = config;
@@ -82,17 +84,15 @@ export const HomePage: React.FC<HomePageProps> = ({
           />
         </SettingRow>
         <SettingRow title="中文翻译成">
-          <SegmentedControl<"en" | "zh-Hant">
+          <PortalSelect<SimplifiedTargetMode>
+            className="w-[240px]!"
             // "both" only adds Traditional Chinese to the floating card; in place it is English
-            value={routing.simplifiedTarget === "zh-Hant" ? "zh-Hant" : "en"}
+            value={routing.simplifiedTarget === "both" ? "en" : routing.simplifiedTarget}
             onChange={(simplifiedTarget) => patchRouting({ simplifiedTarget })}
-            options={[
-              { value: "en", label: "英文" },
-              { value: "zh-Hant", label: "繁体中文" },
-            ]}
+            options={CHINESE_TARGETS}
           />
         </SettingRow>
-        <SettingRow title="英文翻译成">
+        <SettingRow title="外文翻译成">
           <SegmentedControl<"zh-Hans" | "zh-Hant">
             value={routing.englishTarget === "zh-Hans" ? "zh-Hans" : "zh-Hant"}
             onChange={(englishTarget) => patchRouting({ englishTarget })}
@@ -111,7 +111,10 @@ export const HomePage: React.FC<HomePageProps> = ({
 
       <RecentList saveHistory={general.saveHistory} onShowAll={onOpenHistory} onToast={onToast} />
 
-      <div className="flex justify-center">
+      <div className="flex justify-center gap-2">
+        <Button variant="ghost" size="sm" onClick={onOpenDiagnosis}>
+          按了没反应？
+        </Button>
         <Button variant="ghost" size="sm" onClick={onOpenAdvanced}>
           <span className="inline-flex items-center gap-1">
             高级设置 <ChevronRight size={14} />

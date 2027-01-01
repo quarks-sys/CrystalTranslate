@@ -92,6 +92,31 @@ static LEFT_DOWN_X: AtomicI32 = AtomicI32::new(0);
 static LEFT_DOWN_Y: AtomicI32 = AtomicI32::new(0);
 static INPUT_COUNT: AtomicU64 = AtomicU64::new(0);
 static TAP: TapTracker = TapTracker::new();
+/// When one of our hooks was last called, in milliseconds since Windows started
+static LAST_CALLED: AtomicU32 = AtomicU32::new(0);
+static RECOVERIES: AtomicU32 = AtomicU32::new(0);
+
+/// Whether our hooks currently see what happens on the keyboard and mouse
+#[cfg(windows)]
+pub fn is_listening() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut input =
+        LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+    let known = unsafe { GetLastInputInfo(&mut input) }.as_bool();
+    !known || !hooks_look_dead(input.dwTime, LAST_CALLED.load(Ordering::Relaxed))
+}
+
+/// How often the hooks had to be installed again since the start
+pub fn recoveries() -> u32 {
+    RECOVERIES.load(Ordering::Relaxed)
+}
+
+/// Windows drops a hook without telling us when it answered too late, for example while the
+/// computer wakes up. From then on no key would work until the app is started again. The sign:
+/// Windows got input that we never saw. The times wrap around after 49 days.
+fn hooks_look_dead(last_input: u32, last_called: u32) -> bool {
+    last_input.wrapping_sub(last_called) as i32 > 1500
+}
 
 /// Counts real key presses and mouse clicks. If it changes while a translation is running,
 /// the selection may be gone and pasting would land in the wrong place.
@@ -302,6 +327,12 @@ fn now_ms() -> u64 {
 }
 
 #[cfg(windows)]
+fn mark_called() {
+    let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+    LAST_CALLED.store(now, Ordering::Relaxed);
+}
+
+#[cfg(windows)]
 unsafe extern "system" fn keyboard_hook_proc(
     n_code: i32,
     w_param: windows::Win32::Foundation::WPARAM,
@@ -310,6 +341,7 @@ unsafe extern "system" fn keyboard_hook_proc(
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     if n_code >= 0 {
+        mark_called();
         let kb = *(l_param.0 as *const KBDLLHOOKSTRUCT);
         // Ignore our own injected events (0x10 = LLKHF_INJECTED)
         if kb.dwExtraInfo == SYNTHETIC_EXTRA_INFO
@@ -450,6 +482,7 @@ unsafe extern "system" fn mouse_hook_proc(
     use windows::Win32::UI::WindowsAndMessaging::*;
 
     if n_code >= 0 {
+        mark_called();
         let ms = *(l_param.0 as *const MSLLHOOKSTRUCT);
         // Ignore injected mouse events (0x01 = LLMHF_INJECTED)
         if ms.dwExtraInfo == SYNTHETIC_EXTRA_INFO
@@ -611,34 +644,102 @@ unsafe extern "system" fn mouse_hook_proc(
 }
 
 #[cfg(windows)]
+struct Hooks {
+    keyboard: windows::Win32::UI::WindowsAndMessaging::HHOOK,
+    mouse: windows::Win32::UI::WindowsAndMessaging::HHOOK,
+}
+
+#[cfg(windows)]
+impl Hooks {
+    unsafe fn install() -> Option<Self> {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), None, 0).ok()?;
+        match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), None, 0) {
+            Ok(mouse) => {
+                mark_called();
+                Some(Self { keyboard, mouse })
+            }
+            Err(_) => {
+                let _ = UnhookWindowsHookEx(keyboard);
+                None
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        use windows::Win32::UI::WindowsAndMessaging::UnhookWindowsHookEx;
+        unsafe {
+            let _ = UnhookWindowsHookEx(self.keyboard);
+            let _ = UnhookWindowsHookEx(self.mouse);
+        }
+    }
+}
+
+#[cfg(windows)]
 unsafe fn run_windows_hook_loop() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows::Win32::UI::WindowsAndMessaging::*;
 
-    let kb_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), None, 0);
-    let ms_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), None, 0);
+    /// While a program with administrator rights is in front we never see its input. Installing
+    /// again then does not help, but it is cheap, so it is only kept rare.
+    const CHECK_EVERY_MS: u32 = 5000;
+    const TRY_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-    if kb_hook.is_err() || ms_hook.is_err() {
-        eprintln!("CrystalTranslate: failed to install Windows low-level hooks");
-        return;
+    let mut hooks = Hooks::install();
+    if hooks.is_none() {
+        eprintln!("[hook] could not be installed, trying again");
     }
+    SetTimer(None, 0, CHECK_EVERY_MS, None);
+    let mut last_try: Option<std::time::Instant> = None;
 
     let mut msg = MSG::default();
     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        if msg.message == WM_TIMER {
+            if cfg!(debug_assertions) && std::env::var_os("CRYSTAL_TEST_LOSE_HOOK").is_some() {
+                std::env::remove_var("CRYSTAL_TEST_LOSE_HOOK");
+                eprintln!("[hook] dropped for a test");
+                hooks = None;
+                continue;
+            }
+            let mut input = LASTINPUTINFO {
+                cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+                ..Default::default()
+            };
+            let known = GetLastInputInfo(&mut input).as_bool();
+            let dead = known && hooks_look_dead(input.dwTime, LAST_CALLED.load(Ordering::Relaxed));
+            if (hooks.is_none() || dead) && last_try.is_none_or(|t| t.elapsed() >= TRY_EVERY) {
+                last_try = Some(std::time::Instant::now());
+                drop(hooks.take());
+                hooks = Hooks::install();
+                // Key releases may have been missed
+                PRIMARY_HELD.store(false, Ordering::SeqCst);
+                SECONDARY_HELD.store(false, Ordering::SeqCst);
+                DRAGGING.store(false, Ordering::SeqCst);
+                RECOVERIES.fetch_add(1, Ordering::Relaxed);
+                eprintln!("[hook] installed again: {}", hooks.is_some());
+            }
+            continue;
+        }
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
-    }
-
-    if let Ok(h) = kb_hook {
-        let _ = UnhookWindowsHookEx(h);
-    }
-    if let Ok(h) = ms_hook {
-        let _ = UnhookWindowsHookEx(h);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_that_windows_dropped_the_hooks() {
+        assert!(!hooks_look_dead(10_000, 10_000));
+        assert!(!hooks_look_dead(10_900, 10_000), "the last event is just being handled");
+        assert!(hooks_look_dead(20_000, 10_000));
+        assert!(!hooks_look_dead(10_000, 20_000), "we saw something later than Windows reports");
+        assert!(hooks_look_dead(5_000, u32::MAX - 1_000), "the clock wrapped around");
+    }
 
     #[test]
     fn a_missed_key_release_does_not_keep_the_trigger_held() {

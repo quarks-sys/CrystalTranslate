@@ -698,7 +698,6 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
- "thiserror 2.0.28",
  "tokio",
  "urlencoding",
  "uuid",

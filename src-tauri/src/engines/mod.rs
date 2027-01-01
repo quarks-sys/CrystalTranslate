@@ -1,3 +1,5 @@
+pub mod explain;
+pub mod glossary;
 pub mod llm;
 pub mod online;
 pub mod opencc;
@@ -5,6 +7,9 @@ pub mod opencc;
 use crate::config::AppConfig;
 use crate::lang::{detect_language, router::resolve_targets, DetectedLang};
 use crate::storage::{CachedTranslation, GlossaryItem, Storage};
+use explain::explain;
+use llm::ChatModel;
+use online::OnlineOutput;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use tauri::AppHandle;
@@ -29,7 +34,6 @@ pub struct EngineResult {
     pub dict_entries: Vec<DictEntry>,
     pub latency_ms: u64,
     pub from_cache: bool,
-    pub streaming: bool,
     pub error: Option<String>,
 }
 
@@ -45,365 +49,278 @@ pub struct TranslationResponse {
     pub timestamp: i64,
 }
 
-async fn execute_single_engine(
-    app: &AppHandle,
-    cfg: &AppConfig,
-    storage: &Storage,
-    request_id: &str,
-    engine_id: &str,
-    text: &str,
+/// What to translate, and how
+pub struct Request<'a> {
+    /// Chosen by the page that asked, so that it can tell streamed text of different requests apart
+    pub id: Option<String>,
+    pub text: &'a str,
+    /// A language code, "both", or None to follow the settings
+    pub target: Option<&'a str>,
+    pub engine: Option<&'a str>,
+    pub source_app: &'a str,
+    pub record_history: bool,
+    /// Also ask the second engine if the user wants to compare. Only useful where both are shown.
+    pub compare: bool,
+    /// Off when testing a service: an old answer would hide that it is down
+    pub use_cache: bool,
+}
+
+struct Job<'a> {
+    app: &'a AppHandle,
+    cfg: &'a AppConfig,
+    request_id: &'a str,
+    text: &'a str,
     detected: DetectedLang,
-    target_code: &str,
-    target_label: &str,
-    glossary: &[GlossaryItem],
-) -> EngineResult {
-    let started = Instant::now();
+    target: &'a str,
+    glossary: &'a [GlossaryItem],
+}
 
-    // Fast path: Chinese <-> Chinese offline OpenCC (< 1ms)
-    let is_zh_to_zh = detected.is_chinese() && target_code.starts_with("zh");
-    if engine_id == "opencc"
-        || (is_zh_to_zh && cfg.routing.use_opencc_for_chinese_conversion && engine_id == "auto_hybrid")
-    {
-        let (converted, label) = opencc::convert_chinese(
-            text,
-            target_code,
-            cfg.routing.opencc_regional_idioms,
-            glossary,
-        );
-        return EngineResult {
-            engine_id: "opencc".into(),
-            engine_label: label.into(),
-            target_lang: target_code.into(),
-            target_label: target_label.into(),
-            translated_text: converted,
-            phonetic: None,
-            dict_entries: Vec::new(),
-            latency_ms: started.elapsed().as_millis() as u64,
-            from_cache: false,
-            streaming: false,
-            error: None,
-        };
+impl Job<'_> {
+    fn online_text(&self) -> String {
+        glossary::apply(self.text, self.target, self.glossary)
     }
 
-    // Check LRU cache (0ms hit)
-    let cache_key = format!("{}::{}::{}", engine_id, target_code, text);
-    if let Some(hit) = storage.cache_get(&cache_key) {
-        let dict_entries = hit
-            .dict_json
-            .as_deref()
-            .and_then(|s| serde_json::from_str::<Vec<DictEntry>>(s).ok())
-            .unwrap_or_default();
-        return EngineResult {
-            engine_id: engine_id.into(),
-            engine_label: format!("{} · 缓存", hit.engine_label),
-            target_lang: target_code.into(),
-            target_label: target_label.into(),
-            translated_text: hit.translated_text,
-            phonetic: hit.phonetic,
-            dict_entries,
-            latency_ms: 0,
-            from_cache: true,
-            streaming: false,
-            error: None,
-        };
-    }
-
-    let result: Result<(String, String, Option<String>, Vec<DictEntry>), String> = match engine_id {
-        "auto_hybrid" => {
-            // Google and Bing with a staggered start, whichever answers first; then MyMemory.
-            // Without a proxy Google is often unreachable, so Bing goes first.
-            let mut errors: Vec<String> = Vec::new();
-            let mut outcome = match online::race_google_bing(&cfg.engines, text, target_code).await {
-                Ok(out) => Some(out),
-                Err(e) => {
-                    errors.extend(e);
-                    None
-                }
-            };
-
-            if outcome.is_none() {
-                match online::translate_mymemory(text, detected.as_code(), target_code).await {
-                    Ok(mut out) => {
-                        out.engine_label = format!("{} (备用通道)", out.engine_label);
-                        outcome = Some(out);
-                    }
-                    Err(e) => errors.push(e),
-                }
-            }
-
-            match outcome {
-                Some(out) => {
-                    let final_txt = postprocess_chinese_variant(
-                        &out.text,
-                        target_code,
-                        cfg.routing.opencc_regional_idioms,
-                        glossary,
-                    );
-                    Ok((final_txt, out.engine_label, out.phonetic, out.dict_entries))
-                }
-                None => Err(format!("全部在线通道暂不可用：{}", errors.join(" | "))),
-            }
-        }
-        "google" => match online::build_http_client(&cfg.engines, 8) {
-            Ok(client) => match online::translate_google(&client, text, target_code).await {
-                Ok(out) => {
-                    let final_txt = postprocess_chinese_variant(
-                        &out.text,
-                        target_code,
-                        cfg.routing.opencc_regional_idioms,
-                        glossary,
-                    );
-                    Ok((final_txt, out.engine_label, out.phonetic, out.dict_entries))
-                }
-                Err(google_err) => {
-                    if cfg.engines.enable_failover {
-                        match online::translate_bing(&client, &cfg.engines, text, target_code).await {
-                            Ok(out) => {
-                                let final_txt = postprocess_chinese_variant(
-                                    &out.text,
-                                    target_code,
-                                    cfg.routing.opencc_regional_idioms,
-                                    glossary,
-                                );
-                                Ok((
-                                    final_txt,
-                                    format!("{} (容错接管)", out.engine_label),
-                                    out.phonetic,
-                                    out.dict_entries,
-                                ))
-                            }
-                            Err(bing_err) => Err(format!("{google_err} | 必应备线：{bing_err}")),
-                        }
-                    } else {
-                        Err(google_err)
-                    }
-                }
-            },
-            Err(e) => Err(e),
-        },
-        "bing" => match online::build_http_client(&cfg.engines, 8) {
-            Ok(client) => match online::translate_bing(&client, &cfg.engines, text, target_code).await {
-                Ok(out) => {
-                    let final_txt = postprocess_chinese_variant(
-                        &out.text,
-                        target_code,
-                        cfg.routing.opencc_regional_idioms,
-                        glossary,
-                    );
-                    Ok((final_txt, out.engine_label, out.phonetic, out.dict_entries))
-                }
-                Err(e) => Err(e),
-            },
-            Err(e) => Err(e),
-        },
-        "deepl" => match online::build_http_client(&cfg.engines, 10) {
-            Ok(client) => match online::translate_deepl(&client, &cfg.engines, text, target_code).await {
-                Ok(out) => Ok((out.text, out.engine_label, out.phonetic, out.dict_entries)),
-                Err(e) => Err(e),
-            },
-            Err(e) => Err(e),
-        },
-        "openai" => {
-            let o = &cfg.engines.openai;
-            llm::translate_openai_compatible(
-                app,
-                &cfg.engines,
-                request_id,
-                "openai",
-                &o.base_url,
-                &o.api_key,
-                &o.model,
-                &o.style,
-                &o.custom_prompt,
-                o.temperature,
-                o.stream,
-                text,
-                target_code,
-                glossary,
-            )
-            .await
-            .map(|(t, l)| (t, l, None, Vec::new()))
-        }
-        "gemini" => llm::translate_gemini(app, &cfg.engines, request_id, text, target_code, glossary)
-            .await
-            .map(|(t, l)| (t, l, None, Vec::new())),
-        "ollama" => {
-            let ol = &cfg.engines.ollama;
-            llm::translate_openai_compatible(
-                app,
-                &cfg.engines,
-                request_id,
-                "ollama",
-                &ol.endpoint,
-                "",
-                &ol.model,
-                &ol.style,
-                "",
-                0.15,
-                ol.stream,
-                text,
-                target_code,
-                glossary,
-            )
-            .await
-            .map(|(t, l)| (t, l, None, Vec::new()))
-        }
-        _ => Err(format!("未知翻译引擎: {engine_id}")),
-    };
-
-    let elapsed = started.elapsed().as_millis() as u64;
-    match result {
-        Ok((translated_text, engine_label, phonetic, dict_entries)) => {
-            let dict_json = if dict_entries.is_empty() {
-                None
-            } else {
-                serde_json::to_string(&dict_entries).ok()
-            };
-            storage.cache_put(
-                cache_key,
-                text,
-                CachedTranslation {
-                    translated_text: translated_text.clone(),
-                    engine_label: engine_label.clone(),
-                    phonetic: phonetic.clone(),
-                    dict_json,
-                },
-                cfg.general.save_history,
+    /// Services only know "Traditional Chinese", so the regional words are our part
+    fn localized(&self, mut out: OnlineOutput) -> OnlineOutput {
+        if matches!(self.target, "zh-TW" | "zh-HK") {
+            out.text = opencc::localize(
+                &out.text,
+                self.target,
+                self.cfg.routing.opencc_regional_idioms,
+                self.glossary,
             );
-            EngineResult {
-                engine_id: engine_id.into(),
-                engine_label,
-                target_lang: target_code.into(),
-                target_label: target_label.into(),
-                translated_text,
-                phonetic,
-                dict_entries,
-                latency_ms: elapsed,
-                from_cache: false,
-                streaming: false,
-                error: None,
+        }
+        out
+    }
+
+    /// Google and Bing with a staggered start, whichever answers first; then MyMemory.
+    async fn hybrid(&self) -> Result<OnlineOutput, String> {
+        let text = self.online_text();
+        let mut errors = match online::race_google_bing(&self.cfg.engines, &text, self.target).await {
+            Ok(out) => return Ok(out),
+            Err(errors) => errors,
+        };
+        match online::translate_mymemory(&text, self.detected.as_code(), self.target).await {
+            Ok(mut out) => {
+                out.engine_label = format!("{}（备用）", out.engine_label);
+                Ok(out)
+            }
+            Err(e) => {
+                errors.push(e);
+                Err(errors.join(" | "))
             }
         }
-        Err(err) => EngineResult {
-            engine_id: engine_id.into(),
-            engine_label: engine_id.into(),
-            target_lang: target_code.into(),
-            target_label: target_label.into(),
-            translated_text: String::new(),
-            phonetic: None,
-            dict_entries: Vec::new(),
-            latency_ms: elapsed,
-            from_cache: false,
-            streaming: false,
-            error: Some(err),
-        },
+    }
+
+    async fn google(&self) -> Result<OnlineOutput, String> {
+        let client = online::build_http_client(&self.cfg.engines, 8)?;
+        let text = self.online_text();
+        let error = match online::translate_google(&client, &text, self.target).await {
+            Ok(out) => return Ok(out),
+            Err(e) => e,
+        };
+        if !self.cfg.engines.enable_failover {
+            return Err(error);
+        }
+        let mut out = online::translate_bing(&client, &self.cfg.engines, &text, self.target)
+            .await
+            .map_err(|e| format!("{error} | {e}"))?;
+        out.engine_label = format!("{}（备用）", out.engine_label);
+        Ok(out)
+    }
+
+    async fn run(&self, engine_id: &str) -> Result<OnlineOutput, String> {
+        let engines = &self.cfg.engines;
+        match engine_id {
+            "auto_hybrid" => self.hybrid().await.map(|out| self.localized(out)),
+            "google" => self.google().await.map(|out| self.localized(out)),
+            "bing" => {
+                let client = online::build_http_client(engines, 8)?;
+                online::translate_bing(&client, engines, &self.online_text(), self.target)
+                    .await
+                    .map(|out| self.localized(out))
+            }
+            "deepl" => {
+                let client = online::build_http_client(engines, 10)?;
+                online::translate_deepl(&client, engines, &self.online_text(), self.target).await
+            }
+            "openai" => {
+                let o = &engines.openai;
+                let model = ChatModel {
+                    engine_id,
+                    base_url: &o.base_url,
+                    api_key: &o.api_key,
+                    model: &o.model,
+                    style: &o.style,
+                    custom_prompt: &o.custom_prompt,
+                    temperature: o.temperature,
+                    stream: o.stream,
+                };
+                llm::translate_chat(self.app, engines, self.request_id, &model, self.text, self.target, self.glossary).await
+            }
+            "ollama" => {
+                let o = &engines.ollama;
+                let model = ChatModel {
+                    engine_id,
+                    base_url: &o.endpoint,
+                    api_key: "",
+                    model: &o.model,
+                    style: &o.style,
+                    custom_prompt: "",
+                    temperature: 0.15,
+                    stream: o.stream,
+                };
+                llm::translate_chat(self.app, engines, self.request_id, &model, self.text, self.target, self.glossary).await
+            }
+            "gemini" => {
+                llm::translate_gemini(self.app, engines, self.request_id, self.text, self.target, self.glossary).await
+            }
+            _ => Err(format!("未知翻译引擎: {engine_id}")),
+        }
     }
 }
 
-fn postprocess_chinese_variant(
-    text: &str,
-    target_code: &str,
-    regional_idioms: bool,
-    glossary: &[GlossaryItem],
-) -> String {
-    if target_code == "zh-TW" || target_code == "zh-HK" {
-        let (conv, _) = opencc::convert_chinese(text, target_code, regional_idioms, glossary);
-        return conv;
+async fn translate_with(
+    job: Job<'_>,
+    storage: &Storage,
+    engine_id: &str,
+    target_label: &str,
+    use_cache: bool,
+) -> EngineResult {
+    let started = Instant::now();
+    let result = |out: OnlineOutput, engine: &str, from_cache: bool| EngineResult {
+        engine_id: engine.into(),
+        engine_label: out.engine_label,
+        target_lang: job.target.into(),
+        target_label: target_label.into(),
+        translated_text: out.text,
+        phonetic: out.phonetic,
+        dict_entries: out.dict_entries,
+        latency_ms: if from_cache { 0 } else { started.elapsed().as_millis() as u64 },
+        from_cache,
+        error: None,
+    };
+
+    // Chinese to Chinese needs no network (< 1 ms)
+    let routing = &job.cfg.routing;
+    let chinese_only = job.detected.is_chinese() && job.target.starts_with("zh");
+    if engine_id == "opencc"
+        || (chinese_only && routing.use_opencc_for_chinese_conversion && engine_id == "auto_hybrid")
+    {
+        let text =
+            opencc::convert_chinese(job.text, job.target, routing.opencc_regional_idioms, job.glossary);
+        let out = OnlineOutput {
+            text,
+            engine_label: opencc::LABEL.into(),
+            phonetic: None,
+            dict_entries: Vec::new(),
+        };
+        return result(out, "opencc", false);
     }
-    let mut out = text.to_string();
-    for term in glossary {
-        if !term.source_term.is_empty()
-            && !term.target_term.is_empty()
-            && (term.target_lang == "all" || term.target_lang == target_code)
-        {
-            out = out.replace(&term.source_term, &term.target_term);
+
+    let cache_key = format!("{engine_id}::{}::{}", job.target, job.text);
+    if let Some(hit) = use_cache.then(|| storage.cache_get(&cache_key)).flatten() {
+        let out = OnlineOutput {
+            text: hit.translated_text,
+            engine_label: format!("{} · 缓存", hit.engine_label),
+            phonetic: hit.phonetic,
+            dict_entries: hit.dict_json.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
+        };
+        return result(out, engine_id, true);
+    }
+
+    match job.run(engine_id).await {
+        Ok(out) => {
+            if use_cache {
+                let dict_json = (!out.dict_entries.is_empty())
+                    .then(|| serde_json::to_string(&out.dict_entries).ok())
+                    .flatten();
+                let entry = CachedTranslation {
+                    translated_text: out.text.clone(),
+                    engine_label: out.engine_label.clone(),
+                    phonetic: out.phonetic.clone(),
+                    dict_json,
+                };
+                storage.cache_put(cache_key, job.text, entry, job.cfg.general.save_history);
+            }
+            result(out, engine_id, false)
+        }
+        Err(error) => {
+            eprintln!("[engine] {engine_id}: {error}");
+            EngineResult {
+                engine_id: engine_id.into(),
+                engine_label: engine_id.into(),
+                target_lang: job.target.into(),
+                target_label: target_label.into(),
+                translated_text: String::new(),
+                phonetic: None,
+                dict_entries: Vec::new(),
+                latency_ms: started.elapsed().as_millis() as u64,
+                from_cache: false,
+                error: Some(explain(engine_id, &error)),
+            }
         }
     }
-    out
 }
 
 pub async fn run_translation(
     app: &AppHandle,
     cfg: &AppConfig,
     storage: &Storage,
-    request_id: Option<String>,
-    text: &str,
-    target_override: Option<&str>,
-    engine_override: Option<&str>,
-    source_app: &str,
-    record_history: bool,
+    request: Request<'_>,
 ) -> TranslationResponse {
-    let req_id = request_id.unwrap_or_else(|| Uuid::new_v4().to_string());
-    let cleaned = text.trim();
-    let detected = detect_language(cleaned);
-    let targets = resolve_targets(detected, &cfg.routing, target_override);
+    let request_id = request.id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let text = request.text.trim();
+    let detected = detect_language(text);
+    let targets = resolve_targets(detected, &cfg.routing, request.target);
     let glossary = storage.list_glossary().unwrap_or_default();
 
-    let primary = engine_override
-        .filter(|s| !s.is_empty())
-        .unwrap_or(cfg.engines.primary_engine.as_str());
+    let chosen = request.engine.filter(|s| !s.is_empty());
+    let primary = chosen.unwrap_or(&cfg.engines.primary_engine);
+    let second = cfg.engines.secondary_engine.as_str();
+    let compare = request.compare
+        && cfg.engines.compare_mode
+        && targets.len() == 1
+        && chosen.is_none()
+        && second != primary;
 
-    let mut tasks = Vec::new();
-    for target in &targets {
-        tasks.push((primary.to_string(), target.code.clone(), target.label.clone()));
-        if cfg.engines.compare_mode
-            && targets.len() == 1
-            && engine_override.is_none()
-            && cfg.engines.secondary_engine != primary
-        {
-            tasks.push((
-                cfg.engines.secondary_engine.clone(),
-                target.code.clone(),
-                target.label.clone(),
-            ));
-        }
-    }
-
-    let glossary_ref = &glossary;
-    let futures = tasks.into_iter().map(|(eng, t_code, t_label)| {
-        let req_id_clone = req_id.clone();
-        async move {
-            execute_single_engine(
-                app,
-                cfg,
-                storage,
-                &req_id_clone,
-                &eng,
-                cleaned,
-                detected,
-                &t_code,
-                &t_label,
-                glossary_ref,
-            )
-            .await
-        }
+    let jobs = targets.iter().flat_map(|target| {
+        std::iter::once(primary).chain(compare.then_some(second)).map(move |engine| (target, engine))
     });
+    let results: Vec<EngineResult> = futures_util::future::join_all(jobs.map(|(target, engine)| {
+        let job = Job {
+            app,
+            cfg,
+            request_id: &request_id,
+            text,
+            detected,
+            target: &target.code,
+            glossary: &glossary,
+        };
+        translate_with(job, storage, engine, &target.label, request.use_cache)
+    }))
+    .await;
 
-    let results: Vec<EngineResult> = futures_util::future::join_all(futures).await;
-
-    let mut history_id: Option<String> = None;
-    if record_history && cfg.general.save_history && !cleaned.is_empty() {
-        if let Some(first_ok) = results
-            .iter()
-            .find(|r| r.error.is_none() && !r.translated_text.is_empty())
-        {
-            if let Ok(hid) = storage.insert_history(
-                cleaned,
-                &first_ok.translated_text,
-                detected.as_code(),
-                &first_ok.target_lang,
-                &first_ok.engine_label,
-                source_app,
-                cfg.general.max_history_items,
-            ) {
-                history_id = Some(hid);
-            }
+    let mut history_id = None;
+    if request.record_history && cfg.general.save_history && !text.is_empty() {
+        if let Some(first) = results.iter().find(|r| r.error.is_none() && !r.translated_text.is_empty()) {
+            history_id = storage
+                .insert_history(
+                    text,
+                    &first.translated_text,
+                    detected.as_code(),
+                    &first.target_lang,
+                    &first.engine_label,
+                    request.source_app,
+                    cfg.general.max_history_items,
+                )
+                .ok();
         }
     }
 
     TranslationResponse {
-        request_id: req_id,
-        source_text: cleaned.to_string(),
+        request_id,
+        source_text: text.to_string(),
         detected_lang: detected,
         detected_label: detected.label_zh().to_string(),
         results,

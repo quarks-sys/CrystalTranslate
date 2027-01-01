@@ -1,16 +1,45 @@
-import { AppConfig, HoldTriggerKey } from "./types";
+import { AppConfig, ForeignLang, HoldTriggerKey, SimplifiedTargetMode, TargetLang } from "./types";
 
 export const HOLD_KEY_OPTIONS: { value: HoldTriggerKey; label: string; description: string }[] = [
-  { value: "alt", label: "Alt（推荐）", description: "浏览器内可划选链接文字，已内置菜单栏误触屏蔽" },
-  { value: "right_alt", label: "右 Alt", description: "仅右侧 Alt 键触发，不影响左 Alt 组合键" },
-  { value: "ctrl", label: "Ctrl", description: "左/右 Ctrl 键按住配合鼠标划词" },
-  { value: "right_ctrl", label: "右 Ctrl", description: "仅右侧 Ctrl 键触发" },
-  { value: "shift", label: "Shift", description: "按住 Shift 拖拽选词触发" },
-  { value: "caps_lock", label: "CapsLock（智能长按）", description: "按住划词时自动屏蔽大小写切换，单点保留原功能" },
-  { value: "mouse_x1", label: "鼠标侧键 1 (后退键)", description: "单手按住鼠标侧键 + 左键拖选即译" },
-  { value: "mouse_x2", label: "鼠标侧键 2 (前进键)", description: "单手按住鼠标前侧键 + 左键拖选即译" },
-  { value: "backquote", label: "反引号键 ( ` )", description: "数字 1 左侧按键，左手小指轻松按住" },
-  { value: "f2", label: "F2 功能键", description: "独立功能键触发，几乎零软件冲突" },
+  { value: "alt", label: "Alt（推荐）", description: "选中文字后按一下就翻译" },
+  { value: "right_alt", label: "右 Alt", description: "只用键盘右边的 Alt" },
+  { value: "ctrl", label: "Ctrl", description: "左右两边的 Ctrl 都可以" },
+  { value: "right_ctrl", label: "右 Ctrl", description: "只用键盘右边的 Ctrl" },
+  { value: "caps_lock", label: "CapsLock", description: "按住它拖选文字；单按仍然切换大小写" },
+  { value: "mouse_x1", label: "鼠标后退侧键", description: "按住它拖选文字" },
+  { value: "mouse_x2", label: "鼠标前进侧键", description: "按住它拖选文字" },
+  { value: "f2", label: "F2", description: "按住它拖选文字" },
+  { value: "backquote", label: "反引号 `", description: "数字 1 左边的键，按住它拖选文字" },
+  { value: "shift", label: "Shift", description: "按住它拖选文字，会从光标处开始选" },
+];
+
+/** What Chinese can be translated into, besides Traditional Chinese. */
+const FOREIGN: { value: "en" | ForeignLang; label: string }[] = [
+  { value: "en", label: "英文" },
+  { value: "ja", label: "日文" },
+  { value: "ko", label: "韩文" },
+  { value: "fr", label: "法文" },
+  { value: "de", label: "德文" },
+  { value: "es", label: "西班牙文" },
+  { value: "pt", label: "葡萄牙文" },
+  { value: "it", label: "意大利文" },
+  { value: "ru", label: "俄文" },
+  { value: "vi", label: "越南文" },
+  { value: "th", label: "泰文" },
+];
+
+const [ENGLISH, ...OTHER_FOREIGN] = FOREIGN;
+
+export const CHINESE_TARGETS: { value: SimplifiedTargetMode; label: string }[] = [
+  ENGLISH,
+  { value: "zh-Hant", label: "繁体中文" },
+  ...OTHER_FOREIGN,
+];
+
+export const ALL_TARGETS: { value: TargetLang; label: string }[] = [
+  { value: "zh-TW", label: "繁体" },
+  { value: "zh-Hans", label: "简体" },
+  ...FOREIGN,
 ];
 
 /** Keys that do nothing when pressed alone, so a single press can mean "translate". */
@@ -25,8 +54,8 @@ export function formatHoldKeyLabel(key: string): string {
 }
 
 const LANG_LABELS: Record<string, string> = {
+  ...Object.fromEntries(FOREIGN.map((l) => [l.value, l.label])),
   all: "全部语言",
-  en: "英文",
   "zh-Hans": "简体",
   "zh-Hant": "繁体",
   "zh-TW": "繁体（台湾）",
@@ -67,7 +96,6 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     simplifiedTarget: "en",
     englishTarget: "zh-Hans",
     traditionalTarget: "zh-Hans",
-    otherTarget: "zh-Hans",
     traditionalVariant: "zh-TW",
     useOpenccForChineseConversion: true,
     openccRegionalIdioms: true,
@@ -115,7 +143,6 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     popupFontSize: 14,
     saveHistory: true,
     maxHistoryItems: 500,
-    playSoundOnCopy: false,
     onboarded: false,
     trayHintShown: false,
   },

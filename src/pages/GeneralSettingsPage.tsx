@@ -1,8 +1,8 @@
-import React from "react";
+import React, { useState } from "react";
 import { FolderOpen } from "lucide-react";
-import { AppConfig, AppearanceMode, StatsSummary } from "../lib/types";
+import { AppConfig, AppearanceMode, StatsSummary, UpdateInfo } from "../lib/types";
 import { DEFAULT_APP_CONFIG } from "../lib/defaults";
-import { backupSettings, clearCache, isTauriRuntime, openDataFolder } from "../lib/tauriApi";
+import { backupSettings, checkUpdate, clearCache, isTauriRuntime, openDataFolder, openDownloadPage } from "../lib/tauriApi";
 import { Button } from "../components/ui/Button";
 import { ConfirmButton } from "../components/ui/ConfirmButton";
 import { SegmentedControl } from "../components/ui/SegmentedControl";
@@ -11,6 +11,7 @@ import { WaitingLightSettings } from "../components/ui/WaitingLightSettings";
 
 interface GeneralSettingsPageProps {
   config: AppConfig;
+  version: string;
   stats: StatsSummary | null;
   onUpdateConfig: (next: AppConfig) => void;
   onToast: (message: string, tone?: "accent" | "success" | "warning" | "danger") => void;
@@ -19,11 +20,15 @@ interface GeneralSettingsPageProps {
 
 export const GeneralSettingsPage: React.FC<GeneralSettingsPageProps> = ({
   config,
+  version,
   stats,
   onUpdateConfig,
   onToast,
   onRefreshStats,
 }) => {
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [checking, setChecking] = useState(false);
+
   const patchGeneral = (partial: Partial<AppConfig["general"]>) => {
     onUpdateConfig({
       ...config,
@@ -52,6 +57,18 @@ export const GeneralSettingsPage: React.FC<GeneralSettingsPageProps> = ({
       general: { ...DEFAULT_APP_CONFIG.general, onboarded, trayHintShown },
     });
     onToast("已恢复默认，旧设置备份在数据文件夹的 config.backup.json", "accent");
+  };
+
+  const handleCheckUpdate = async () => {
+    if (!isTauriRuntime()) return;
+    setChecking(true);
+    try {
+      setUpdate(await checkUpdate());
+    } catch (e) {
+      onToast(String(e), "danger");
+    } finally {
+      setChecking(false);
+    }
   };
 
   const handleOpenFolder = async () => {
@@ -181,6 +198,30 @@ export const GeneralSettingsPage: React.FC<GeneralSettingsPageProps> = ({
           >
             恢复默认
           </ConfirmButton>
+        </SettingRow>
+      </section>
+
+      <section className="crystal-surface px-5 pt-4 pb-1">
+        <h2 className="type-section-title pb-2">版本</h2>
+        <SettingRow
+          title={`晶译 ${version}`}
+          description={
+            !update
+              ? "只在你点击时联网检查，不会自动下载"
+              : update.newer
+                ? `有新版本 ${update.newer}${update.prerelease ? "（测试版）" : ""}`
+                : "已经是最新版本"
+          }
+        >
+          {update?.newer ? (
+            <Button size="sm" variant="primary" onClick={() => void openDownloadPage()}>
+              打开下载页
+            </Button>
+          ) : (
+            <Button size="sm" disabled={checking} onClick={() => void handleCheckUpdate()}>
+              {checking ? "检查中…" : "检查新版本"}
+            </Button>
+          )}
         </SettingRow>
       </section>
     </div>

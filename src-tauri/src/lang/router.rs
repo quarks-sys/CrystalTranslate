@@ -1,5 +1,5 @@
 use crate::config::RoutingConfig;
-use crate::lang::DetectedLang;
+use crate::lang::{table, DetectedLang};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetSpec {
@@ -9,27 +9,15 @@ pub struct TargetSpec {
 
 impl TargetSpec {
     pub fn from_code(code: &str, trad_variant: &str) -> Self {
-        let resolved = if code == "zh-Hant-auto" || code == "zh-Hant" {
+        let resolved = if code == "zh-Hant" {
             trad_variant
         } else {
             code
         };
-        let label = match resolved {
-            "en" => "英文",
-            "zh-Hans" => "简体中文",
-            "zh-TW" => "繁体中文 (台湾)",
-            "zh-HK" => "繁体中文 (香港)",
-            "zh-Hant" => "繁体中文",
-            other => other,
-        };
         Self {
             code: resolved.to_string(),
-            label: label.to_string(),
+            label: table::find(resolved).label.to_string(),
         }
-    }
-
-    pub fn is_chinese(&self) -> bool {
-        self.code.starts_with("zh")
     }
 }
 
@@ -61,24 +49,27 @@ pub fn resolve_targets(
                 TargetSpec::from_code(trad, trad),
             ],
             "zh-Hant" | "zh-TW" | "zh-HK" => vec![TargetSpec::from_code(trad, trad)],
-            _ => vec![TargetSpec::from_code("en", trad)],
+            "" => vec![TargetSpec::from_code("en", trad)],
+            code => vec![TargetSpec::from_code(code, trad)],
         },
-        DetectedLang::En => vec![TargetSpec::from_code(&routing.english_target, trad)],
+        DetectedLang::En | DetectedLang::Other => {
+            vec![TargetSpec::from_code(&routing.english_target, trad)]
+        }
         DetectedLang::ZhHant => vec![TargetSpec::from_code(&routing.traditional_target, trad)],
-        DetectedLang::Other => vec![TargetSpec::from_code(&routing.other_target, trad)],
     }
 }
 
-/// Single target for in-place replacement: everything becomes English, and English becomes Chinese.
+/// Single target for in-place replacement: Chinese becomes the language chosen for it, and every
+/// other language becomes Chinese, so the same key also leads back.
 pub fn direct_target(detected: DetectedLang, routing: &RoutingConfig) -> String {
+    let chosen = routing.simplified_target.as_str();
     match detected {
-        DetectedLang::En => routing.english_target.clone(),
-        DetectedLang::ZhHans | DetectedLang::ZhNeutral
-            if routing.simplified_target.starts_with("zh") =>
-        {
+        DetectedLang::En | DetectedLang::Other => routing.english_target.clone(),
+        DetectedLang::ZhHans | DetectedLang::ZhNeutral if chosen.starts_with("zh") => {
             routing.traditional_variant.clone()
         }
-        _ => "en".into(),
+        _ if chosen.is_empty() || chosen == "both" || chosen.starts_with("zh") => "en".into(),
+        _ => chosen.into(),
     }
 }
 
@@ -89,10 +80,17 @@ mod tests {
     #[test]
     fn direct_replacement_has_one_target() {
         let mut r = RoutingConfig::default();
-        for lang in [DetectedLang::ZhHans, DetectedLang::ZhNeutral, DetectedLang::ZhHant, DetectedLang::Other] {
+        for lang in [DetectedLang::ZhHans, DetectedLang::ZhNeutral, DetectedLang::ZhHant] {
             assert_eq!(direct_target(lang, &r), "en");
         }
-        assert_eq!(direct_target(DetectedLang::En, &r), "zh-Hans");
+        for lang in [DetectedLang::En, DetectedLang::Other] {
+            assert_eq!(direct_target(lang, &r), "zh-Hans");
+        }
+        r.simplified_target = "ja".into();
+        for lang in [DetectedLang::ZhHans, DetectedLang::ZhHant] {
+            assert_eq!(direct_target(lang, &r), "ja");
+        }
+        assert_eq!(resolve_targets(DetectedLang::ZhHans, &r, None)[0].label, "日文");
         r.simplified_target = "both".into();
         assert_eq!(direct_target(DetectedLang::ZhHans, &r), "en");
         r.simplified_target = "zh-Hant".into();

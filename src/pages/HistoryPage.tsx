@@ -75,7 +75,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
           .filter((item) => (filter === "fav" ? item.isFavorite : true))
       );
       onStatsChanged();
-      onToast(next ? "已加入收藏词句" : "已取消收藏", "accent");
+      onToast(next ? "已收藏" : "已取消收藏", "accent");
     } catch (e) {
       onToast(String(e), "danger");
     }
@@ -98,7 +98,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
       await clearHistory(true);
       await load();
       onStatsChanged();
-      onToast("已清理普通历史记录（已保留收藏词句）", "success");
+      onToast("已清空，收藏的还在", "success");
     } catch (e) {
       onToast(String(e), "danger");
     }
@@ -140,7 +140,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
         </div>
         <div className="flex items-center gap-2">
           <Button size="sm" variant="ghost" icon={<Download size={14} />} onClick={handleExportJson}>
-            导出 JSON
+            导出
           </Button>
           <ConfirmButton
             size="sm"
@@ -202,9 +202,9 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
               <Button
                 variant="primary"
                 size="sm"
-                onClick={() => onJumpToWorkspace("按住快捷键并选取文字，即可体验极速划词翻译。")}
+                onClick={() => onJumpToWorkspace("今天天气很好，我们一起去公园散步吧。")}
               >
-                去工作台试译一句
+                试着翻译一句
               </Button>
             }
           />

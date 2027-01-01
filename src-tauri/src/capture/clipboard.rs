@@ -4,6 +4,7 @@
 #[cfg(windows)]
 mod native {
     use crate::hook::SYNTHETIC_EXTRA_INFO;
+    use parking_lot::Mutex;
     use std::time::{Duration, Instant};
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
@@ -107,6 +108,23 @@ mod native {
             }
         }
         Ok(Snapshot(items))
+    }
+
+    /// The content we put back after copying the selection, and the state of the clipboard then.
+    /// If nothing changed until we paste, it need not be read a second time. Large tables and
+    /// pictures make that slow.
+    static KEPT: Mutex<Option<(u32, Snapshot)>> = Mutex::new(None);
+
+    pub fn forget_kept() {
+        *KEPT.lock() = None;
+    }
+
+    fn snapshot_or_kept() -> Result<Snapshot, String> {
+        let now = unsafe { GetClipboardSequenceNumber() };
+        match KEPT.lock().take() {
+            Some((sequence, kept)) if sequence == now => Ok(kept),
+            _ => snapshot(),
+        }
     }
 
     pub fn restore(snapshot: &Snapshot) -> Result<(), String> {
@@ -256,6 +274,7 @@ mod native {
         let text = read_text();
         if let Some(before) = before {
             restore(&before)?;
+            *KEPT.lock() = Some((unsafe { GetClipboardSequenceNumber() }, before));
         }
         text
     }
@@ -263,7 +282,7 @@ mod native {
     /// Replace the selection in the focused application.
     pub fn paste_text(text: &str, keep_clipboard: bool) -> Result<(), String> {
         settle_modifiers(Duration::from_millis(300))?;
-        let before = if keep_clipboard { Some(snapshot()?) } else { None };
+        let before = if keep_clipboard { Some(snapshot_or_kept()?) } else { None };
         write_text(text)?;
         let sequence = unsafe { GetClipboardSequenceNumber() };
         let pasted = press_ctrl(VK_V, KEYBD_EVENT_FLAGS(0));
@@ -278,19 +297,34 @@ mod native {
     }
 
     pub fn undo(target_hwnd: isize) -> Result<(), String> {
-        focus_window(target_hwnd);
+        if !focus_window(target_hwnd) {
+            return Err("原来的窗口不在了，没有撤回".into());
+        }
         settle_modifiers(Duration::ZERO)?;
         press_ctrl(VK_Z, KEYBD_EVENT_FLAGS(0))
     }
 
-    pub fn focus_window(hwnd: isize) {
+    /// Bring a window to the front. False if it did not get there, and then nothing may be typed:
+    /// the keys would go to whatever is in front instead.
+    pub fn focus_window(hwnd: isize) -> bool {
         let target = HWND(hwnd as *mut std::ffi::c_void);
         unsafe {
-            if hwnd != 0 && GetForegroundWindow() != target {
+            if hwnd == 0 {
+                return false;
+            }
+            if GetForegroundWindow() != target {
                 let _ = SetForegroundWindow(target);
-                sleep_ms(30);
+                let start = Instant::now();
+                while GetForegroundWindow() != target {
+                    if start.elapsed() > Duration::from_millis(400) {
+                        return false;
+                    }
+                    sleep_ms(10);
+                }
+                sleep_ms(20); // the control inside gets the focus a little later
             }
         }
+        true
     }
 
     #[cfg(test)]
@@ -334,7 +368,7 @@ mod native {
 }
 
 #[cfg(windows)]
-pub use native::{copy_selection, focus_window, paste_text};
+pub use native::{copy_selection, focus_window, forget_kept, paste_text, undo as undo_in_window};
 
 #[cfg(not(windows))]
 mod stub {
@@ -344,20 +378,13 @@ mod stub {
     pub fn paste_text(_: &str, _: bool) -> Result<(), String> {
         Err("仅支持 Windows".into())
     }
-    pub fn focus_window(_: isize) {}
+    pub fn focus_window(_: isize) -> bool {
+        false
+    }
+    pub fn forget_kept() {}
+    pub fn undo_in_window(_: isize) -> Result<(), String> {
+        Err("仅支持 Windows".into())
+    }
 }
 #[cfg(not(windows))]
-pub use stub::{copy_selection, focus_window, paste_text};
-
-/// Undo the last replacement with the application's own undo. The original sentence is also
-/// put on the clipboard in case that application cannot undo.
-pub fn undo_paste_in_window(target_hwnd: isize, original_text: &str) -> Result<(), String> {
-    if let Ok(mut cb) = arboard::Clipboard::new() {
-        let _ = cb.set_text(original_text.to_string());
-    }
-    #[cfg(windows)]
-    native::undo(target_hwnd)?;
-    #[cfg(not(windows))]
-    let _ = target_hwnd;
-    Ok(())
-}
+pub use stub::{copy_selection, focus_window, forget_kept, paste_text, undo_in_window};

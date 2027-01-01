@@ -92,7 +92,6 @@ pub struct RoutingConfig {
     pub simplified_target: String,
     pub english_target: String,
     pub traditional_target: String,
-    pub other_target: String,
     pub traditional_variant: String,
     pub use_opencc_for_chinese_conversion: bool,
     pub opencc_regional_idioms: bool,
@@ -104,7 +103,6 @@ impl Default for RoutingConfig {
             simplified_target: "en".into(),
             english_target: "zh-Hans".into(),
             traditional_target: "zh-Hans".into(),
-            other_target: "zh-Hans".into(),
             traditional_variant: "zh-TW".into(),
             use_opencc_for_chinese_conversion: true,
             opencc_regional_idioms: true,
@@ -228,7 +226,6 @@ pub struct GeneralConfig {
     pub popup_font_size: u32,
     pub save_history: bool,
     pub max_history_items: usize,
-    pub play_sound_on_copy: bool,
     /// The practice box was completed or skipped
     pub onboarded: bool,
     /// The "still running in the tray" notice was shown
@@ -247,7 +244,6 @@ impl Default for GeneralConfig {
             popup_font_size: 14,
             save_history: true,
             max_history_items: 500,
-            play_sound_on_copy: false,
             onboarded: false,
             tray_hint_shown: false,
         }

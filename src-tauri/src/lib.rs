@@ -1,5 +1,6 @@
 pub mod capture;
 pub mod config;
+pub mod diagnosis;
 pub mod engines;
 pub mod hook;
 pub mod lang;
@@ -7,13 +8,14 @@ pub mod light;
 pub mod replace;
 pub mod resources;
 pub mod storage;
+pub mod system;
+pub mod update;
 pub mod window;
 
 use crate::config::{
     backup_config, load_config, read_changed_config, resolve_data_dir, save_config_to_disk, AppConfig,
 };
-use crate::engines::llm::{probe_ollama_status, OllamaStatus};
-use crate::engines::{run_translation, TranslationResponse};
+use crate::engines::{run_translation, Request, TranslationResponse};
 use crate::hook::{
     arm_undo, disarm_undo, set_hook_enabled, start_global_hooks,
     update_hook_settings, HookEvent,
@@ -56,8 +58,12 @@ pub struct AppState {
     pub storage: Arc<Storage>,
     pub tray: RwLock<Option<TrayIcon>>,
     pub tray_toggle_item: RwLock<Option<CheckMenuItem<tauri::Wry>>>,
+    /// English and Traditional Chinese
+    pub tray_languages: [CheckMenuItem<tauri::Wry>; 2],
     pub last_source_hwnd: RwLock<isize>,
     pub last_replace: RwLock<Option<LastReplaceRecord>>,
+    /// Shortcuts that another program already uses
+    pub shortcut_problems: RwLock<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -71,6 +77,7 @@ pub struct PopupPayload {
     pub source_app: Option<String>,
     pub cursor_x: i32,
     pub cursor_y: i32,
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,9 +118,9 @@ fn sync_tray_visuals(state: &AppState, enabled: bool) {
     if let Some(item) = state.tray_toggle_item.read().as_ref() {
         let _ = item.set_checked(enabled);
         let _ = item.set_text(if enabled {
-            "全局划词翻译：已启用"
+            "划词翻译：已开启"
         } else {
-            "全局划词翻译：已暂停"
+            "划词翻译：已暂停"
         });
     }
     if let Some(tray) = state.tray.read().as_ref() {
@@ -121,12 +128,23 @@ fn sync_tray_visuals(state: &AppState, enabled: bool) {
             let _ = tray.set_icon(Some(img));
         }
         let tip = if enabled {
-            "CrystalTranslate · 晶译（全局划词监听中）"
+            "晶译"
         } else {
-            "CrystalTranslate · 晶译（已暂停）"
+            "晶译（已暂停）"
         };
         let _ = tray.set_tooltip(Some(tip));
     }
+}
+
+/// "both" only adds Traditional Chinese to the card
+fn becomes_english(simplified_target: &str) -> bool {
+    matches!(simplified_target, "en" | "both")
+}
+
+fn sync_tray_language(state: &AppState, simplified_target: &str) {
+    let [english, traditional] = &state.tray_languages;
+    let _ = english.set_checked(becomes_english(simplified_target));
+    let _ = traditional.set_checked(simplified_target == "zh-Hant");
 }
 
 /// A closed window looks like a closed program, so say once that it keeps running
@@ -150,43 +168,84 @@ pub(crate) fn show_tray_hint_once(app: &AppHandle) {
         .show();
 }
 
-fn apply_global_shortcuts(app: &AppHandle, cfg: &AppConfig) {
-    let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
+fn notify(app: &AppHandle, message: &str) {
+    let _ = app.notification().builder().title("晶译").body(message).show();
+}
 
-    let toggle_hk = cfg.trigger.global_toggle_hotkey.trim().to_string();
-    if !toggle_hk.is_empty() {
-        let app_clone = app.clone();
-        let _ = gs.on_shortcut(toggle_hk.as_str(), move |_app, _sc, event| {
-            if event.state == ShortcutState::Pressed {
-                let state = app_clone.state::<AppState>();
-                let next_enabled = {
-                    let mut guard = state.config.write();
-                    guard.trigger.enabled = !guard.trigger.enabled;
-                    let _ = save_config_to_disk(&state.data_dir, &guard);
-                    guard.trigger.enabled
-                };
-                set_hook_enabled(next_enabled);
-                sync_tray_visuals(&state, next_enabled);
-                let _ = app_clone.emit("crystal://enabled-changed", next_enabled);
-            }
-        });
-    }
+/// Registers the shortcuts of the settings. Runs on its own: removing a shortcut from inside its own
+/// handler would wait for itself forever.
+fn apply_global_shortcuts(app: &AppHandle) {
+    static APPLYING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _applying = APPLYING.lock().await;
+        let trigger = app.state::<AppState>().config.read().trigger.clone();
+        let shortcuts = app.global_shortcut();
+        let _ = shortcuts.unregister_all();
+        let mut problems = Vec::new();
 
-    if cfg.trigger.enable_select_then_hotkey {
-        let sel_hk = cfg.trigger.select_then_hotkey.trim().to_string();
-        if !sel_hk.is_empty() {
-            let app_clone = app.clone();
-            let _ = gs.on_shortcut(sel_hk.as_str(), move |_app, _sc, event| {
+        let toggle = trigger.global_toggle_hotkey.trim();
+        if !toggle.is_empty() {
+            let handled = shortcuts.on_shortcut(toggle, |app, _, event| {
                 if event.state == ShortcutState::Pressed {
-                    let app_inner = app_clone.clone();
-                    tauri::async_runtime::spawn(async move {
-                        trigger_capture_and_popup(&app_inner, None, None).await;
-                    });
+                    let enabled = app.state::<AppState>().config.read().trigger.enabled;
+                    let _ = set_enabled(app, !enabled);
                 }
             });
+            if handled.is_err() {
+                problems.push(toggle.to_string());
+            }
         }
+
+        // While paused, other programs can use the key
+        let card = trigger.select_then_hotkey.trim();
+        if trigger.enabled && trigger.enable_select_then_hotkey && !card.is_empty() {
+            let handled = shortcuts.on_shortcut(card, |app, _, event| {
+                if event.state == ShortcutState::Pressed {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move { open_card_for_selection(&app).await });
+                }
+            });
+            if handled.is_err() {
+                problems.push(card.to_string());
+            }
+        }
+
+        if !problems.is_empty() {
+            eprintln!("[shortcut] used by another program: {}", problems.join(", "));
+        }
+        *app.state::<AppState>().shortcut_problems.write() = problems.clone();
+        let _ = app.emit("crystal://shortcut-problems", problems);
+    });
+}
+
+async fn open_card_for_selection(app: &AppHandle) {
+    if trigger_capture_and_popup(app, None, None).await {
+        return;
     }
+    let ignored = {
+        let state = app.state::<AppState>();
+        let trigger = &state.config.read().trigger;
+        capture::should_ignore_foreground(&capture::get_foreground_info(), trigger)
+    };
+    if !ignored {
+        notify(app, "没有取到选中的文字，请先选中再按快捷键");
+    }
+}
+
+/// The one place that pauses or resumes translating
+fn set_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    {
+        let mut config = state.config.write();
+        config.trigger.enabled = enabled;
+        save_config_to_disk(&state.data_dir, &config)?;
+    }
+    set_hook_enabled(enabled);
+    sync_tray_visuals(&state, enabled);
+    apply_global_shortcuts(app);
+    let _ = app.emit("crystal://enabled-changed", enabled);
+    Ok(())
 }
 
 async fn trigger_capture_and_popup(
@@ -254,6 +313,7 @@ async fn present_popup_with_text(
         source_app,
         cursor_x: cx,
         cursor_y: cy,
+        pinned: is_popup_pinned(),
     };
 
     let payload = serde_json::to_value(&payload).unwrap_or_default();
@@ -319,7 +379,19 @@ fn apply_config(app: &AppHandle, state: &AppState, config: &AppConfig) {
 
     update_hook_settings(&config.trigger);
     sync_tray_visuals(state, config.trigger.enabled);
-    apply_global_shortcuts(app, config);
+    sync_tray_language(state, &config.routing.simplified_target);
+    let shortcuts = |c: &AppConfig| {
+        let t = &c.trigger;
+        (
+            t.enabled,
+            t.enable_select_then_hotkey,
+            t.select_then_hotkey.clone(),
+            t.global_toggle_hotkey.clone(),
+        )
+    };
+    if shortcuts(&previous) != shortcuts(config) {
+        apply_global_shortcuts(app);
+    }
 
     // Sync Windows 11 dark mode DWM polish
     if let Some(main_win) = app.get_webview_window("main") {
@@ -329,12 +401,12 @@ fn apply_config(app: &AppHandle, state: &AppState, config: &AppConfig) {
         apply_win11_window_polish(&popup_win, config.appearance.dark_mode, true);
     }
 
-    // Sync autostart registration
-    let autostart = app.autolaunch();
-    if config.general.autostart {
-        let _ = autostart.enable();
-    } else {
-        let _ = autostart.disable();
+    if previous.general.autostart != config.general.autostart {
+        let autostart = app.autolaunch();
+        let changed = if config.general.autostart { autostart.enable() } else { autostart.disable() };
+        if let Err(e) = changed {
+            eprintln!("[autostart] {e}");
+        }
     }
 
     let _ = app.emit("crystal://config-updated", config);
@@ -342,20 +414,38 @@ fn apply_config(app: &AppHandle, state: &AppState, config: &AppConfig) {
 }
 
 #[tauri::command]
-fn set_global_enabled(
+fn set_global_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    set_enabled(&app, enabled).map(|_| enabled)
+}
+
+#[tauri::command]
+fn get_shortcut_problems(state: State<'_, AppState>) -> Vec<String> {
+    state.shortcut_problems.read().clone()
+}
+
+#[tauri::command]
+async fn run_diagnosis(app: AppHandle) -> Vec<diagnosis::Check> {
+    diagnosis::run(&app).await
+}
+
+#[tauri::command]
+async fn list_running_apps() -> Vec<system::RunningApp> {
+    tokio::task::spawn_blocking(system::running_apps).await.unwrap_or_default()
+}
+
+#[tauri::command]
+async fn check_update(
     app: AppHandle,
     state: State<'_, AppState>,
-    enabled: bool,
-) -> Result<bool, String> {
-    {
-        let mut guard = state.config.write();
-        guard.trigger.enabled = enabled;
-        save_config_to_disk(&state.data_dir, &guard)?;
-    }
-    set_hook_enabled(enabled);
-    sync_tray_visuals(&state, enabled);
-    let _ = app.emit("crystal://enabled-changed", enabled);
-    Ok(enabled)
+) -> Result<update::UpdateInfo, String> {
+    let engines = state.config.read().engines.clone();
+    update::check(&engines, &app.package_info().version.to_string()).await
+}
+
+#[tauri::command]
+fn open_download_page(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener().open_url(update::DOWNLOAD_PAGE, None::<&str>).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -367,21 +457,20 @@ async fn translate_text(
     engine_override: Option<String>,
     source_app: Option<String>,
     record_history: Option<bool>,
+    request_id: Option<String>,
 ) -> Result<TranslationResponse, String> {
     let cfg = state.config.read().clone();
-    let resp = run_translation(
-        &app,
-        &cfg,
-        &state.storage,
-        None,
-        &text,
-        target_override.as_deref(),
-        engine_override.as_deref(),
-        source_app.as_deref().unwrap_or("CrystalTranslate"),
-        record_history.unwrap_or(true),
-    )
-    .await;
-    Ok(resp)
+    let request = Request {
+        id: request_id,
+        text: &text,
+        target: target_override.as_deref(),
+        engine: engine_override.as_deref(),
+        source_app: source_app.as_deref().unwrap_or("晶译"),
+        record_history: record_history.unwrap_or(true),
+        compare: true,
+        use_cache: true,
+    };
+    Ok(run_translation(&app, &cfg, &state.storage, request).await)
 }
 
 #[tauri::command]
@@ -444,39 +533,25 @@ fn clear_cache(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-async fn check_ollama_status(
-    state: State<'_, AppState>,
-    endpoint: Option<String>,
-) -> Result<OllamaStatus, String> {
-    let ep = endpoint.unwrap_or_else(|| state.config.read().engines.ollama.endpoint.clone());
-    Ok(probe_ollama_status(&ep).await)
-}
-
-#[tauri::command]
 async fn test_engine_connection(
     app: AppHandle,
     state: State<'_, AppState>,
     engine_id: String,
 ) -> Result<EngineTestResult, String> {
     let cfg = state.config.read().clone();
-    let sample = if engine_id == "opencc" {
-        "鼠标软件与内存管理"
-    } else {
-        "Crystal Liquid Glass"
-    };
+    let sample = if engine_id == "opencc" { "鼠标和内存" } else { "Good morning" };
     let target = if engine_id == "opencc" { "zh-TW" } else { "zh-Hans" };
-    let resp = run_translation(
-        &app,
-        &cfg,
-        &state.storage,
-        None,
-        sample,
-        Some(target),
-        Some(&engine_id),
-        "ConnectionTest",
-        false,
-    )
-    .await;
+    let request = Request {
+        id: None,
+        text: sample,
+        target: Some(target),
+        engine: Some(&engine_id),
+        source_app: "",
+        record_history: false,
+        compare: false,
+        use_cache: false,
+    };
+    let resp = run_translation(&app, &cfg, &state.storage, request).await;
 
     if let Some(first) = resp.results.first() {
         if let Some(err) = &first.error {
@@ -489,7 +564,7 @@ async fn test_engine_connection(
             Ok(EngineTestResult {
                 ok: true,
                 latency_ms: first.latency_ms,
-                message: format!("连通正常 · 示例输出：{}", first.translated_text),
+                message: format!("连接正常：{sample} → {}", first.translated_text),
             })
         }
     } else {
@@ -549,7 +624,7 @@ fn perform_undo_last_replace(app: &AppHandle, state: &AppState, via: &str) -> Re
 
     // With Ctrl+Z the target application has already undone the change itself
     if via != "native" {
-        capture::clipboard::undo_paste_in_window(record.target_hwnd, &record.original_text)?;
+        capture::clipboard::undo_in_window(record.target_hwnd)?;
     }
     let _ = app.emit(
         "crystal://replace-undone",
@@ -561,37 +636,40 @@ fn perform_undo_last_replace(app: &AppHandle, state: &AppState, via: &str) -> Re
     Ok(true)
 }
 
+/// From the floating card: the card has the focus now, so go back to the window of the text first
 #[tauri::command]
-fn replace_selection_with_text(
+async fn replace_selection_with_text(
     state: State<'_, AppState>,
     original_text: String,
     translated_text: String,
 ) -> Result<(), String> {
     let target_hwnd = *state.last_source_hwnd.read();
-    let (restore_cb, undo_secs) = {
-        let cfg = state.config.read();
-        (
-            cfg.trigger.restore_clipboard,
-            cfg.trigger.right_click_undo_window_secs,
-        )
-    };
-
-    capture::clipboard::focus_window(target_hwnd);
-    capture::clipboard::paste_text(&translated_text, restore_cb)?;
+    let trigger = state.config.read().trigger.clone();
+    let text = translated_text.clone();
+    let keep = trigger.restore_clipboard;
+    tokio::task::spawn_blocking(move || {
+        if !capture::clipboard::focus_window(target_hwnd) {
+            return Err("原来的窗口不在了，请用「复制译文」".to_string());
+        }
+        if capture::is_terminal(&capture::get_foreground_info().process_name) {
+            return Err("命令行窗口里不会自动粘贴，请用「复制译文」".to_string());
+        }
+        capture::clipboard::paste_text(&text, keep)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     *state.last_replace.write() = Some(LastReplaceRecord {
         original_text,
         translated_text,
         target_hwnd,
     });
-
-    arm_undo(undo_secs, target_hwnd);
-
+    arm_undo(trigger.right_click_undo_window_secs, target_hwnd);
     Ok(())
 }
 
 #[tauri::command]
-fn undo_last_replace(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+async fn undo_last_replace(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
     perform_undo_last_replace(&app, &state, "button")
 }
 
@@ -685,38 +763,32 @@ pub fn run() {
             }
 
             // Build native System Tray
-            let show_item = MenuItem::with_id(app, "show", "打开 CrystalTranslate 主控台", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(app, "show", "打开晶译", true, None::<&str>)?;
+            let enabled = initial_cfg.trigger.enabled;
             let toggle_item = CheckMenuItem::with_id(
                 app,
                 "toggle_enabled",
-                if initial_cfg.trigger.enabled {
-                    "全局划词翻译：已启用"
-                } else {
-                    "全局划词翻译：已暂停"
-                },
+                if enabled { "划词翻译：已开启" } else { "划词翻译：已暂停" },
                 true,
-                initial_cfg.trigger.enabled,
+                enabled,
                 None::<&str>,
             )?;
-            let mode_en = MenuItem::with_id(app, "mode_en", "简中默认目标 → 英文", true, None::<&str>)?;
-            let mode_tw = MenuItem::with_id(app, "mode_tw", "简中默认目标 → 繁体中文", true, None::<&str>)?;
-            let mode_both = MenuItem::with_id(app, "mode_both", "简中默认目标 → 英文 + 繁体双栏", true, None::<&str>)?;
-            let demo_item = MenuItem::with_id(app, "demo_popup", "弹出示例悬浮译卡", true, None::<&str>)?;
-            let sep1 = PredefinedMenuItem::separator(app)?;
-            let sep2 = PredefinedMenuItem::separator(app)?;
+            let target = initial_cfg.routing.simplified_target.as_str();
+            let to_english =
+                CheckMenuItem::with_id(app, "mode_en", "中文翻译成英文", true, becomes_english(target), None::<&str>)?;
+            let to_traditional =
+                CheckMenuItem::with_id(app, "mode_tw", "中文翻译成繁体", true, target == "zh-Hant", None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "彻底退出", true, None::<&str>)?;
-
+            let separator = || PredefinedMenuItem::separator(app);
             let tray_menu = Menu::with_items(
                 app,
                 &[
                     &show_item,
                     &toggle_item,
-                    &sep1,
-                    &mode_en,
-                    &mode_tw,
-                    &mode_both,
-                    &demo_item,
-                    &sep2,
+                    &separator()?,
+                    &to_english,
+                    &to_traditional,
+                    &separator()?,
                     &quit_item,
                 ],
             )?;
@@ -729,11 +801,7 @@ pub fn run() {
                 .icon(initial_icon)
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
-                .tooltip(if initial_cfg.trigger.enabled {
-                    "CrystalTranslate · 晶译（全局划词监听中）"
-                } else {
-                    "CrystalTranslate · 晶译（已暂停）"
-                })
+                .tooltip(if enabled { "晶译" } else { "晶译（已暂停）" })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
@@ -750,38 +818,17 @@ pub fn run() {
                         open_main_in_background(app, None);
                     }
                     "toggle_enabled" => {
-                        let st = app.state::<AppState>();
-                        let next = {
-                            let mut guard = st.config.write();
-                            guard.trigger.enabled = !guard.trigger.enabled;
-                            let _ = save_config_to_disk(&st.data_dir, &guard);
-                            guard.trigger.enabled
-                        };
-                        set_hook_enabled(next);
-                        sync_tray_visuals(&st, next);
-                        let _ = app.emit("crystal://enabled-changed", next);
+                        let enabled = app.state::<AppState>().config.read().trigger.enabled;
+                        let _ = set_enabled(app, !enabled);
                     }
-                    "mode_en" | "mode_tw" | "mode_both" => {
-                        let target = match event.id.as_ref() {
-                            "mode_tw" => "zh-Hant",
-                            "mode_both" => "both",
-                            _ => "en",
-                        };
-                        let st = app.state::<AppState>();
-                        let updated = {
-                            let mut guard = st.config.write();
-                            guard.routing.simplified_target = target.to_string();
-                            let _ = save_config_to_disk(&st.data_dir, &guard);
-                            guard.clone()
-                        };
-                        let _ = app.emit("crystal://config-updated", &updated);
-                    }
-                    "demo_popup" => {
-                        let app = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let text = "选中网页上的文字，按一下快捷键就能看到译文。".to_string();
-                            show_demo_popup(app, text).await;
-                        });
+                    "mode_en" | "mode_tw" => {
+                        let state = app.state::<AppState>();
+                        let mut config = state.config.read().clone();
+                        let target = if event.id.as_ref() == "mode_tw" { "zh-Hant" } else { "en" };
+                        config.routing.simplified_target = target.into();
+                        if save_config_to_disk(&state.data_dir, &config).is_ok() {
+                            apply_config(app, &state, &config);
+                        }
                     }
                     "quit" => {
                         app.exit(0);
@@ -796,8 +843,10 @@ pub fn run() {
                 storage,
                 tray: RwLock::new(Some(tray)),
                 tray_toggle_item: RwLock::new(Some(toggle_item)),
+                tray_languages: [to_english, to_traditional],
                 last_source_hwnd: RwLock::new(0),
                 last_replace: RwLock::new(None),
+                shortcut_problems: RwLock::new(Vec::new()),
             });
 
             // Nothing is loaded when the app starts in the tray
@@ -809,8 +858,12 @@ pub fn run() {
 
             watch_config_file(app.handle().clone());
 
-            // Register global shortcuts
-            apply_global_shortcuts(app.handle(), &initial_cfg);
+            apply_global_shortcuts(app.handle());
+
+            // The program may have moved since it was last registered
+            if initial_cfg.general.autostart {
+                let _ = app.autolaunch().enable();
+            }
 
             // Start dedicated low-level Win32 hook engine
             let (tx, mut rx) = unbounded_channel::<HookEvent>();
@@ -924,7 +977,6 @@ pub fn run() {
             delete_glossary_item,
             get_stats,
             clear_cache,
-            check_ollama_status,
             test_engine_connection,
             get_resource_env,
             install_resource,
@@ -940,6 +992,11 @@ pub fn run() {
             show_demo_popup,
             open_data_folder,
             page_ready,
+            get_shortcut_problems,
+            run_diagnosis,
+            list_running_apps,
+            check_update,
+            open_download_page,
         ])
         .build(tauri::generate_context!())
         .expect("error while running CrystalTranslate")

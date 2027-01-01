@@ -7,7 +7,6 @@ import {
   Pin,
   PinOff,
   Replace,
-  Settings2,
   Star,
   Undo2,
   Volume2,
@@ -15,14 +14,14 @@ import {
 } from "lucide-react";
 import {
   AppConfig,
-  EngineId,
   EngineResult,
   PopupPayload,
-  SimplifiedTargetMode,
   TargetLang,
   TranslationResponse,
 } from "../../lib/types";
-import { DEFAULT_APP_CONFIG } from "../../lib/defaults";
+import { ALL_TARGETS, DEFAULT_APP_CONFIG } from "../../lib/defaults";
+import { previewResponse } from "../../lib/preview";
+import { speak } from "../../lib/speech";
 import { useAppearance } from "../../lib/appearance";
 import {
   copyToClipboard,
@@ -37,8 +36,6 @@ import {
   openMainWithText,
   replaceSelectionWithText,
   resizePopupWindow,
-  saveConfig,
-  setGlobalEnabled,
   setPopupPinned,
   toggleFavorite,
   translateText,
@@ -46,7 +43,6 @@ import {
 } from "../../lib/tauriApi";
 import { Button } from "../ui/Button";
 import { Tag } from "../ui/Tag";
-import { Switch } from "../ui/Switch";
 import { WaitingLight } from "../ui/WaitingLight";
 
 type QuickTarget = "auto" | TargetLang;
@@ -54,7 +50,6 @@ type ReplaceStage = "idle" | "replaced" | "undone";
 
 export const PopupApp: React.FC = () => {
   const [config, setConfig] = useState<AppConfig>(DEFAULT_APP_CONFIG);
-  const configRef = useRef<AppConfig>(DEFAULT_APP_CONFIG);
   const [sourceText, setSourceText] = useState("");
   const [detectedLabel, setDetectedLabel] = useState("识别中");
   const [targetMode, setTargetMode] = useState<QuickTarget>("auto");
@@ -63,7 +58,6 @@ export const PopupApp: React.FC = () => {
   const [response, setResponse] = useState<TranslationResponse | null>(null);
   const [streamMap, setStreamMap] = useState<Record<string, string>>({});
   const [pinned, setPinned] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [favorited, setFavorited] = useState(false);
   const [replaceStage, setReplaceStage] = useState<ReplaceStage>("idle");
@@ -73,23 +67,11 @@ export const PopupApp: React.FC = () => {
 
   useAppearance(config.appearance);
 
-  useEffect(() => {
-    configRef.current = config;
-  }, [config]);
-
   const flashNote = useCallback((msg: string) => {
     setStatusNote(msg);
     window.setTimeout(() => {
       setStatusNote((prev) => (prev === msg ? "" : prev));
     }, 2200);
-  }, []);
-
-  const persistConfig = useCallback((next: AppConfig) => {
-    setConfig(next);
-    configRef.current = next;
-    if (isTauriRuntime()) {
-      void saveConfig(next).catch(() => {});
-    }
   }, []);
 
   const performReplace = useCallback(
@@ -100,7 +82,7 @@ export const PopupApp: React.FC = () => {
           await replaceSelectionWithText(orig, translated);
           setReplaceStage("replaced");
         } catch (e) {
-          flashNote(`替换失败：${String(e)}`);
+          flashNote(String(e));
         }
       } else {
         setReplaceStage("replaced");
@@ -117,10 +99,10 @@ export const PopupApp: React.FC = () => {
         const ok = await undoLastReplace();
         if (ok) {
           setReplaceStage("undone");
-          flashNote("已一键撤回并恢复原句");
+          flashNote("已撤回");
         }
       } catch (e) {
-        flashNote(`撤回失败：${String(e)}`);
+        flashNote(String(e));
       }
     } else {
       setReplaceStage("undone");
@@ -139,36 +121,7 @@ export const PopupApp: React.FC = () => {
       setReplaceStage("idle");
 
       if (!isTauriRuntime()) {
-        const demoRes: TranslationResponse = {
-          requestId: "demo",
-          sourceText: clean,
-          detectedLang: "zh-Hans",
-          detectedLabel: "简体中文",
-          historyId: "demo-id",
-          timestamp: Date.now(),
-          results: [
-            {
-              engineId: "google",
-              engineLabel: "Google 极速翻译",
-              targetLang: "en",
-              targetLabel: "英文",
-              translatedText:
-                "Hold the shortcut key and highlight text to translate instantly with Crystal Liquid Glass.",
-              latencyMs: 120,
-              fromCache: false,
-            },
-            {
-              engineId: "opencc",
-              engineLabel: "OpenCC 离线 · 台湾正体",
-              targetLang: "zh-TW",
-              targetLabel: "繁体中文 (台湾)",
-              translatedText: "按住快捷鍵並選取文字，即刻享受絲滑液態玻璃劃詞翻譯。",
-              latencyMs: 1,
-              fromCache: false,
-            },
-          ],
-        };
-        setResponse(demoRes);
+        setResponse(previewResponse(clean));
         setDetectedLabel("简体中文");
         setLoading(false);
         return;
@@ -178,8 +131,9 @@ export const PopupApp: React.FC = () => {
         const res = await translateText({
           text: clean,
           targetOverride: mode === "auto" ? null : mode,
-          sourceApp: appName || sourceApp || "全局划词",
+          sourceApp: appName || sourceApp,
           recordHistory: true,
+          requestId: String(request),
         });
         if (request !== latestRequest.current) return;
         setResponse(res);
@@ -195,7 +149,7 @@ export const PopupApp: React.FC = () => {
           results: [
             {
               engineId: "error",
-              engineLabel: "错误提示",
+              engineLabel: "出错了",
               targetLang: "auto",
               targetLabel: "提示",
               translatedText: "",
@@ -230,7 +184,7 @@ export const PopupApp: React.FC = () => {
       const mode = (payload.targetMode || "auto") as QuickTarget;
       setTargetMode(mode);
       setCopiedIdx(null);
-      setSettingsOpen(false);
+      setPinned(payload.pinned);
       void executeTranslate(payload.sourceText, mode, payload.sourceApp || "");
     };
     const u2 = onPopupTrigger(showText);
@@ -239,12 +193,13 @@ export const PopupApp: React.FC = () => {
       .then((payload) => payload && showText(payload))
       .catch(() => {});
     const u3 = onStreamChunk((chunk) => {
+      if (chunk.requestId !== String(latestRequest.current)) return;
       const key = `${chunk.engineId}::${chunk.targetLang}`;
       setStreamMap((prev) => ({ ...prev, [key]: chunk.fullText }));
     });
     const u4 = onReplaceUndone((ev) => {
       setReplaceStage("undone");
-      flashNote(ev.via === "right_click" ? "已通过右键一键撤回原句" : "已撤回并恢复原句");
+      flashNote(ev.via === "button" ? "已撤回" : "原文已恢复");
     });
 
     const onKey = (e: KeyboardEvent) => {
@@ -289,14 +244,6 @@ export const PopupApp: React.FC = () => {
     window.setTimeout(() => setCopiedIdx(null), 1600);
   };
 
-  const handleSpeak = (text: string, lang: string) => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = lang.startsWith("en") ? "en-US" : lang === "zh-TW" ? "zh-TW" : "zh-CN";
-    window.speechSynthesis.speak(u);
-  };
-
   const handleFavorite = async () => {
     if (!isTauriRuntime()) {
       setFavorited((v) => !v);
@@ -327,7 +274,6 @@ export const PopupApp: React.FC = () => {
 
   const handleClosePopup = useCallback(async () => {
     setPinned(false);
-    setSettingsOpen(false);
     if (!isTauriRuntime()) return;
     try {
       await hidePopupWindow();
@@ -339,6 +285,16 @@ export const PopupApp: React.FC = () => {
       }
     }
   }, []);
+
+  // The languages chosen in the settings, when they are not among the usual three
+  const chosen = [
+    config.routing.simplifiedTarget,
+    config.trigger.secondaryHoldKey === "none" ? null : config.trigger.secondaryTarget,
+  ];
+  const extraTargets = ALL_TARGETS.filter(
+    (t) => chosen.includes(t.value) && !["en", "zh-TW", "zh-Hans"].includes(t.value)
+  ).map((t) => ({ id: t.value, label: t.label.slice(0, 1) }));
+  if (chosen.includes("both")) extraTargets.push({ id: "both", label: "双" });
 
   // Right-click anywhere on the popup card triggers 1-click undo when replaced
   const handleCardContextMenu = (e: React.MouseEvent) => {
@@ -383,7 +339,7 @@ export const PopupApp: React.FC = () => {
                     { id: "en", label: "英" },
                     { id: "zh-TW", label: "繁" },
                     { id: "zh-Hans", label: "简" },
-                    { id: "both", label: "双" },
+                    ...extraTargets,
                   ] as { id: QuickTarget; label: string }[]
                 ).map((pill) => {
                   const active = targetMode === pill.id;
@@ -413,23 +369,7 @@ export const PopupApp: React.FC = () => {
               className="flex-1 self-stretch min-w-[8px] cursor-grab active:cursor-grabbing"
             />
 
-            {/* Quick Settings + Pin + Close Controls */}
             <div className="flex items-center gap-0.5 shrink-0">
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={() => setSettingsOpen((v) => !v)}
-                className="w-6 h-6 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)]"
-                style={{
-                  borderRadius: "var(--r-pill)",
-                  color: settingsOpen ? "var(--accent-text)" : "var(--text3)",
-                  background: settingsOpen ? "var(--accent-soft)" : "transparent",
-                }}
-                title="悬浮窗快捷设置开关"
-                aria-label="悬浮窗快捷设置"
-              >
-                <Settings2 size={12.5} />
-              </button>
               <button
                 type="button"
                 onPointerDown={(e) => e.stopPropagation()}
@@ -440,8 +380,8 @@ export const PopupApp: React.FC = () => {
                   color: pinned ? "var(--accent-text)" : "var(--text3)",
                   background: pinned ? "var(--accent-soft)" : "transparent",
                 }}
-                title={pinned ? "取消钉住" : "钉住译卡"}
-                aria-label={pinned ? "取消钉住" : "钉住译卡"}
+                title={pinned ? "取消钉住" : "钉住"}
+                aria-label={pinned ? "取消钉住" : "钉住"}
               >
                 {pinned ? <Pin size={12.5} /> : <PinOff size={12.5} />}
               </button>
@@ -452,183 +392,12 @@ export const PopupApp: React.FC = () => {
                 className="w-6 h-6 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                 style={{ borderRadius: "var(--r-pill)", color: "var(--text3)" }}
                 title="关闭 (Esc)"
-                aria-label="关闭译卡"
+                aria-label="关闭"
               >
                 <X size={13} />
               </button>
             </div>
           </div>
-
-          {/* Inline Popup Quick Settings Drawer */}
-          {settingsOpen && (
-            <div
-              className="relative z-10 px-3.5 py-2.5 space-y-2 animate-card-in"
-              style={{
-                background: "color-mix(in srgb, var(--bg-subtle) 78%, transparent)",
-                borderBottom: "1px solid var(--line)",
-              }}
-            >
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="font-medium" style={{ color: "var(--text)" }}>
-                  全局划词翻译
-                </span>
-                <Switch
-                  size="sm"
-                  checked={config.trigger.enabled}
-                  onChange={(enabled) => {
-                    const next = { ...config, trigger: { ...config.trigger, enabled } };
-                    setConfig(next);
-                    if (isTauriRuntime()) void setGlobalEnabled(enabled);
-                  }}
-                  ariaLabel="全局划词翻译"
-                />
-              </div>
-
-              <div className="flex items-center justify-between text-[12px]">
-                <span style={{ color: "var(--text2)" }}>划词后直接替换，不弹卡片</span>
-                <Switch
-                  size="sm"
-                  checked={config.trigger.directReplace}
-                  onChange={(directReplace) =>
-                    persistConfig({
-                      ...config,
-                      trigger: { ...config.trigger, directReplace },
-                    })
-                  }
-                  ariaLabel="划词后直接替换，不弹卡片"
-                />
-              </div>
-
-              <div className="flex items-center justify-between text-[12px]">
-                <span style={{ color: "var(--text2)" }}>替换后右键一键撤回原句</span>
-                <Switch
-                  size="sm"
-                  checked={config.trigger.rightClickUndoReplace}
-                  onChange={(rightClickUndoReplace) =>
-                    persistConfig({
-                      ...config,
-                      trigger: { ...config.trigger, rightClickUndoReplace },
-                    })
-                  }
-                  ariaLabel="替换后右键一键撤回原句"
-                />
-              </div>
-
-              <div className="flex items-center justify-between text-[12px]">
-                <span style={{ color: "var(--text2)" }}>显示原文</span>
-                <Switch
-                  size="sm"
-                  checked={config.general.popupShowSource}
-                  onChange={(popupShowSource) =>
-                    persistConfig({
-                      ...config,
-                      general: { ...config.general, popupShowSource },
-                    })
-                  }
-                  ariaLabel="显示原文"
-                />
-              </div>
-
-              <div className="flex items-center justify-between text-[12px]">
-                <span style={{ color: "var(--text2)" }}>点击外面自动收起</span>
-                <Switch
-                  size="sm"
-                  checked={config.general.popupAutoHideOnBlur}
-                  onChange={(popupAutoHideOnBlur) =>
-                    persistConfig({
-                      ...config,
-                      general: { ...config.general, popupAutoHideOnBlur },
-                    })
-                  }
-                  ariaLabel="点击外面自动收起"
-                />
-              </div>
-
-              {/* Quick Default Target & Engine Switch */}
-              <div
-                className="pt-2 flex flex-wrap items-center justify-between gap-2"
-                style={{ borderTop: "1px solid var(--line-subtle)" }}
-              >
-                <div className="flex items-center gap-1">
-                  <span className="text-[12px]" style={{ color: "var(--text3)" }}>
-                    简中默认:
-                  </span>
-                  {(
-                    [
-                      { id: "en", label: "英文" },
-                      { id: "zh-Hant", label: "繁体" },
-                      { id: "both", label: "双栏" },
-                    ] as { id: SimplifiedTargetMode; label: string }[]
-                  ).map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() =>
-                        persistConfig({
-                          ...config,
-                          routing: { ...config.routing, simplifiedTarget: m.id },
-                        })
-                      }
-                      className="px-1.5 py-0.5 text-[12px] font-medium cursor-pointer"
-                      style={{
-                        borderRadius: "6px",
-                        background:
-                          config.routing.simplifiedTarget === m.id
-                            ? "var(--accent-soft)"
-                            : "transparent",
-                        color:
-                          config.routing.simplifiedTarget === m.id
-                            ? "var(--accent-text)"
-                            : "var(--text2)",
-                      }}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-1">
-                  <span className="text-[12px]" style={{ color: "var(--text3)" }}>
-                    引擎:
-                  </span>
-                  {(
-                    [
-                      { id: "auto_hybrid", label: "混合" },
-                      { id: "google", label: "Google" },
-                      { id: "bing", label: "Bing" },
-                      { id: "ollama", label: "本地AI" },
-                    ] as { id: EngineId; label: string }[]
-                  ).map((eng) => (
-                    <button
-                      key={eng.id}
-                      type="button"
-                      onClick={() => {
-                        persistConfig({
-                          ...config,
-                          engines: { ...config.engines, primaryEngine: eng.id },
-                        });
-                        void executeTranslate(sourceText, targetMode, sourceApp);
-                      }}
-                      className="px-1.5 py-0.5 text-[12px] font-medium cursor-pointer"
-                      style={{
-                        borderRadius: "6px",
-                        background:
-                          config.engines.primaryEngine === eng.id
-                            ? "var(--accent-soft)"
-                            : "transparent",
-                        color:
-                          config.engines.primaryEngine === eng.id
-                            ? "var(--accent-text)"
-                            : "var(--text2)",
-                      }}
-                    >
-                      {eng.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
 
           {/* Active Replace / Right-Click Undo Strip */}
           {(replaceStage === "replaced" || statusNote) && (
@@ -736,7 +505,7 @@ export const PopupApp: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleSpeak(item.translatedText, item.targetLang)}
+                          onClick={() => speak(item.translatedText, item.targetLang)}
                           className="w-6 h-6 flex items-center justify-center cursor-pointer hover:bg-[var(--accent-soft)]"
                           style={{ borderRadius: "var(--r-pill)", color: "var(--text3)" }}
                           title="朗读"
@@ -837,11 +606,11 @@ export const PopupApp: React.FC = () => {
                 disabled={!primaryResult}
                 onClick={() =>
                   primaryResult &&
-                  handleSpeak(primaryResult.translatedText, primaryResult.targetLang)
+                  speak(primaryResult.translatedText, primaryResult.targetLang)
                 }
                 className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-40"
                 style={{ borderRadius: "var(--r-pill)", color: "var(--text2)" }}
-                title="朗读主译文"
+                title="朗读"
               >
                 <Volume2 size={13} />
               </button>
@@ -868,7 +637,7 @@ export const PopupApp: React.FC = () => {
                 }}
                 className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-40"
                 style={{ borderRadius: "var(--r-pill)", color: "var(--text2)" }}
-                title="在主控台展开"
+                title="在窗口里打开"
               >
                 <Maximize2 size={12.5} />
               </button>

@@ -1,4 +1,5 @@
 pub mod router;
+pub mod table;
 
 use serde::{Deserialize, Serialize};
 use zhconv::{zhconv, Variant};
@@ -124,7 +125,8 @@ pub fn detect_language(text: &str) -> DetectedLang {
         }
     }
 
-    if latin_count > 0 && latin_count >= other_alpha_count * 2 {
+    // English has hardly any accents. French, German, Vietnamese and so on have many.
+    if latin_count > 0 && other_alpha_count * 25 < latin_count {
         return DetectedLang::En;
     }
 
@@ -157,6 +159,13 @@ mod tests {
     fn detects_english() {
         assert_eq!(detect_language("Crystal Liquid Glass architecture"), DetectedLang::En);
         assert_eq!(detect_language("translate"), DetectedLang::En);
+    }
+
+    #[test]
+    fn accents_mean_another_language() {
+        assert_eq!(detect_language("We met at the café near the old station yesterday"), DetectedLang::En);
+        assert_eq!(detect_language("Où est la bibliothèque, s'il vous plaît ?"), DetectedLang::Other);
+        assert_eq!(detect_language("Tôi không hiểu câu này"), DetectedLang::Other);
     }
 
     #[test]

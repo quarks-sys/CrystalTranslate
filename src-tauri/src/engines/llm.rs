@@ -1,10 +1,12 @@
+use super::explain::request_error;
+use super::glossary::applies;
+use super::online::{self, build_direct_http_client, build_http_client, OnlineOutput};
 use crate::config::EnginesConfig;
-use crate::engines::online::build_http_client;
+use crate::lang::table;
 use crate::storage::GlossaryItem;
 use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
-use std::time::Instant;
 use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Serialize)]
@@ -13,44 +15,8 @@ pub struct StreamChunkEvent {
     pub request_id: String,
     pub engine_id: String,
     pub target_lang: String,
-    pub delta: String,
     pub full_text: String,
     pub done: bool,
-    pub latency_ms: Option<u64>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecommendedModelInfo {
-    pub id: String,
-    pub name: String,
-    pub size_label: String,
-    pub vram_label: String,
-    pub description: String,
-    pub pull_command: String,
-    pub installed: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OllamaStatus {
-    pub reachable: bool,
-    pub endpoint: String,
-    pub models: Vec<String>,
-    pub recommended_models: Vec<RecommendedModelInfo>,
-    pub error: Option<String>,
-}
-
-fn target_name_for_prompt(code: &str) -> &'static str {
-    match code {
-        "en" => "English",
-        "zh-Hans" => "Simplified Chinese (简体中文)",
-        "zh-TW" => "Traditional Chinese with Taiwan natural idioms (台灣正體中文，符合台灣慣用語)",
-        "zh-HK" => "Traditional Chinese with Hong Kong natural idioms (香港繁體中文)",
-        "zh-Hant" => "Traditional Chinese (繁體中文)",
-        _ => "Simplified Chinese",
-    }
 }
 
 fn style_instruction(style: &str) -> &'static str {
@@ -71,10 +37,10 @@ fn build_prompts(
     model_name: &str,
     glossary: &[GlossaryItem],
 ) -> (String, String) {
-    let target_desc = target_name_for_prompt(target_code);
+    let target_desc = table::find(target_code).prompt;
     let mut glossary_lines = Vec::new();
     for g in glossary {
-        if !g.source_term.is_empty() && !g.target_term.is_empty() && text.contains(&g.source_term) {
+        if applies(g, target_code) && text.to_lowercase().contains(&g.source_term.trim().to_lowercase()) {
             glossary_lines.push(format!("- \"{}\" => \"{}\"", g.source_term, g.target_term));
         }
     }
@@ -95,7 +61,8 @@ fn build_prompts(
     }
 
     let mut sys = if !custom_prompt.trim().is_empty() {
-        custom_prompt.trim().to_string()
+        // The same key translates both ways, so the language is never part of what the user wrote
+        format!("{}\nTranslate into {target_desc}. Output only the translation.", custom_prompt.trim())
     } else {
         format!(
             "You are a professional translator. Translate the user's text directly into {target_desc}. {} Output ONLY the translation without explanations, quotes, or markdown wrappers.",
@@ -111,179 +78,246 @@ fn build_prompts(
     (sys, text.to_string())
 }
 
-pub async fn translate_openai_compatible(
+pub struct ChatModel<'a> {
+    /// "openai" or "ollama"
+    pub engine_id: &'a str,
+    pub base_url: &'a str,
+    pub api_key: &'a str,
+    pub model: &'a str,
+    pub style: &'a str,
+    pub custom_prompt: &'a str,
+    pub temperature: f64,
+    pub stream: bool,
+}
+
+const TRUNCATED: &str = "译文太长，被模型截断了，请少选一些文字再试";
+
+/// Some models write down their thinking first. Only what follows is the translation.
+fn without_thinking(text: &str) -> &str {
+    let text = text.trim_start();
+    if let Some(end) = text.rfind("</think>") {
+        return text[end + "</think>".len()..].trim();
+    }
+    if text.starts_with("<think") || "<think".starts_with(text) { "" } else { text.trim() }
+}
+
+/// Splits a stream into lines. Works on bytes: a Chinese character can arrive in two halves.
+#[derive(Default)]
+struct Lines(Vec<u8>);
+
+impl Lines {
+    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.0.extend_from_slice(bytes);
+        let Some(end) = self.0.iter().rposition(|&b| b == b'\n') else { return Vec::new() };
+        let complete: Vec<u8> = self.0.drain(..=end).collect();
+        String::from_utf8_lossy(&complete).lines().map(|l| l.trim().to_string()).collect()
+    }
+
+    /// The last line may end without a line break
+    fn finish(&mut self) -> Vec<String> {
+        self.push(b"\n")
+    }
+}
+
+/// What one message of a service contains: new text, and why it stopped
+struct Piece {
+    text: String,
+    finish: Option<String>,
+}
+
+fn chat_piece(json: &Value, field: &str) -> Piece {
+    let choice = &json["choices"][0];
+    Piece {
+        text: choice[field]["content"].as_str().unwrap_or_default().into(),
+        finish: choice["finish_reason"].as_str().map(Into::into),
+    }
+}
+
+fn gemini_piece(json: &Value) -> Piece {
+    let candidate = &json["candidates"][0];
+    let parts = candidate["content"]["parts"].as_array().cloned().unwrap_or_default();
+    Piece {
+        // Models that think mark those parts
+        text: parts.iter().filter(|p| p["thought"] != true).filter_map(|p| p["text"].as_str()).collect(),
+        finish: candidate["finishReason"]
+            .as_str()
+            .or_else(|| json["promptFeedback"]["blockReason"].as_str())
+            .map(Into::into),
+    }
+}
+
+/// An incomplete answer must never replace the text of the user
+fn check_finish(finish: Option<&str>) -> Result<(), String> {
+    match finish {
+        Some("length" | "MAX_TOKENS") => Err(TRUNCATED.into()),
+        Some("SAFETY" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "RECITATION" | "content_filter") => {
+            Err("译文被模型的内容限制拦下了".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Send a request and collect the answer, telling the pages about streamed text
+struct Call<'a> {
+    app: &'a AppHandle,
+    request_id: &'a str,
+    engine_id: &'a str,
+    target_code: &'a str,
+    label: String,
+}
+
+impl Call<'_> {
+    fn emit(&self, full: &str, done: bool) {
+        let event = StreamChunkEvent {
+            request_id: self.request_id.into(),
+            engine_id: self.engine_id.into(),
+            target_lang: self.target_code.into(),
+            full_text: full.into(),
+            done,
+        };
+        let _ = self.app.emit("crystal://stream-chunk", event);
+    }
+
+    async fn run(
+        &self,
+        request: reqwest::RequestBuilder,
+        stream: bool,
+        read: impl Fn(&Value) -> Piece,
+    ) -> Result<OnlineOutput, String> {
+        let label = &self.label;
+        let response = request.send().await.map_err(|e| request_error(label, e))?;
+        if !response.status().is_success() {
+            // The body can repeat the key or the text, so only the status is kept
+            return Err(format!("{label} 返回 {}", response.status()));
+        }
+
+        let mut full = String::new();
+        let mut finish = None;
+        if stream {
+            let mut lines = Lines::default();
+            let mut bytes = response.bytes_stream();
+            loop {
+                let chunk = bytes.next().await.transpose().map_err(|e| request_error(label, e))?;
+                let ready = match &chunk {
+                    Some(chunk) => lines.push(chunk),
+                    None => lines.finish(),
+                };
+                let before = full.len();
+                for line in ready {
+                    let Some(data) = line.strip_prefix("data:") else { continue };
+                    if let Ok(json) = serde_json::from_str::<Value>(data.trim()) {
+                        let piece = read(&json);
+                        full.push_str(&piece.text);
+                        finish = piece.finish.or(finish);
+                    }
+                }
+                if full.len() > before {
+                    self.emit(without_thinking(&full), false);
+                }
+                if chunk.is_none() {
+                    break;
+                }
+            }
+        } else {
+            let json: Value = response.json().await.map_err(|e| request_error(label, e))?;
+            let piece = read(&json);
+            (full, finish) = (piece.text, piece.finish);
+        }
+
+        let text = without_thinking(&full).to_string();
+        if stream {
+            self.emit(&text, true);
+        }
+        check_finish(finish.as_deref())?;
+        if text.is_empty() {
+            return Err(format!("{label} 返回内容为空"));
+        }
+        Ok(OnlineOutput {
+            text,
+            engine_label: label.clone(),
+            phonetic: None,
+            dict_entries: Vec::new(),
+        })
+    }
+}
+
+fn is_local(address: &str) -> bool {
+    ["127.0.0.1", "localhost", "[::1]"].iter().any(|host| address.contains(host))
+}
+
+fn chat_endpoint(base: &str) -> String {
+    if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else if base.ends_with("/v1") {
+        format!("{base}/chat/completions")
+    } else {
+        format!("{base}/v1/chat/completions")
+    }
+}
+
+pub async fn translate_chat(
     app: &AppHandle,
     cfg: &EnginesConfig,
     request_id: &str,
-    engine_id: &str,
-    base_url: &str,
-    api_key: &str,
-    model: &str,
-    style: &str,
-    custom_prompt: &str,
-    temperature: f64,
-    stream: bool,
+    model: &ChatModel<'_>,
     text: &str,
     target_code: &str,
     glossary: &[GlossaryItem],
-) -> Result<(String, String), String> {
-    let is_ollama = engine_id == "ollama";
-    let label = if is_ollama {
-        format!("本地 AI · {model}")
-    } else {
-        format!("AI · {model}")
-    };
-
-    let clean_base = base_url.trim().trim_end_matches('/');
-    if clean_base.is_empty() {
-        return Err("未配置模型服务 Base URL".into());
+) -> Result<OnlineOutput, String> {
+    let local = model.engine_id == "ollama";
+    let base = model.base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("请先填写模型服务的地址".into());
     }
-    if !is_ollama && api_key.trim().is_empty() {
+    if !local && model.api_key.trim().is_empty() {
         return Err("请先填写 OpenAI 兼容 API Key".into());
     }
-
-    let endpoint = if clean_base.ends_with("/chat/completions") {
-        clean_base.to_string()
-    } else if clean_base.ends_with("/v1") {
-        format!("{clean_base}/chat/completions")
-    } else {
-        format!("{clean_base}/v1/chat/completions")
+    // A model on this computer must not go through the proxy
+    let client = if is_local(base) { build_direct_http_client(45)? } else { build_http_client(cfg, 45)? };
+    let endpoint = chat_endpoint(base);
+    let call = Call {
+        app,
+        request_id,
+        engine_id: model.engine_id,
+        target_code,
+        label: if local { format!("本地 AI · {}", model.model) } else { format!("AI · {}", model.model) },
     };
 
-    // Never proxy loopback Ollama requests
-    let client = if is_ollama
-        && (clean_base.contains("127.0.0.1") || clean_base.contains("localhost"))
-    {
-        reqwest::Client::builder()
-            .no_proxy()
-            .timeout(std::time::Duration::from_secs(45))
-            .build()
-            .map_err(|e| e.to_string())?
-    } else {
-        build_http_client(cfg, 45)?
-    };
-
-    let (sys_prompt, user_prompt) =
-        build_prompts(text, target_code, style, custom_prompt, model, glossary);
-
-    let mut messages = Vec::new();
-    if !sys_prompt.is_empty() {
-        messages.push(serde_json::json!({ "role": "system", "content": sys_prompt }));
-    }
-    messages.push(serde_json::json!({ "role": "user", "content": user_prompt }));
-
-    let body = serde_json::json!({
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "stream": stream,
-    });
-
-    let mut req = client.post(&endpoint).json(&body);
-    if !api_key.trim().is_empty() {
-        req = req.bearer_auth(api_key.trim());
-    }
-
-    let started = Instant::now();
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("{label} 请求失败: {e}"))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let err_body = resp.text().await.unwrap_or_default();
-        let snippet: String = err_body.chars().take(180).collect();
-        return Err(format!("{label} 返回 {status}: {snippet}"));
-    }
-
-    if !stream {
-        let json: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("解析 {label} 响应失败: {e}"))?;
-        let out = json
-            .get("choices")
-            .and_then(|v| v.get(0))
-            .and_then(|v| v.get("message"))
-            .and_then(|v| v.get("content"))
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| format!("{label} 返回内容为空"))?
-            .trim()
-            .to_string();
-        return Ok((out, label));
-    }
-
-    // Real-time SSE stream parsing
-    let mut full = String::new();
-    let mut buf = String::new();
-    let mut byte_stream = resp.bytes_stream();
-
-    while let Some(chunk) = byte_stream.next().await {
-        let bytes = chunk.map_err(|e| format!("{label} 流式读取中断: {e}"))?;
-        let piece = String::from_utf8_lossy(&bytes);
-        buf.push_str(&piece);
-
-        while let Some(nl_pos) = buf.find('\n') {
-            let line = buf[..nl_pos].trim().to_string();
-            buf.drain(..=nl_pos);
-
-            if !line.starts_with("data:") {
-                continue;
-            }
-            let data = line.trim_start_matches("data:").trim();
-            if data == "[DONE]" || data.is_empty() {
-                continue;
-            }
-            if let Ok(parsed) = serde_json::from_str::<Value>(data) {
-                if let Some(delta) = parsed
-                    .get("choices")
-                    .and_then(|v| v.get(0))
-                    .and_then(|v| v.get("delta"))
-                    .and_then(|v| v.get("content"))
-                    .and_then(|v| v.as_str())
-                {
-                    if !delta.is_empty() {
-                        full.push_str(delta);
-                        let _ = app.emit(
-                            "crystal://stream-chunk",
-                            StreamChunkEvent {
-                                request_id: request_id.to_string(),
-                                engine_id: engine_id.to_string(),
-                                target_lang: target_code.to_string(),
-                                delta: delta.to_string(),
-                                full_text: full.clone(),
-                                done: false,
-                                latency_ms: None,
-                                error: None,
-                            },
-                        );
-                    }
-                }
-            }
+    let ask = |part: &str, stream: bool| {
+        let (system, user) =
+            build_prompts(part, target_code, model.style, model.custom_prompt, model.model, glossary);
+        let mut messages = Vec::new();
+        if !system.is_empty() {
+            messages.push(serde_json::json!({ "role": "system", "content": system }));
         }
+        messages.push(serde_json::json!({ "role": "user", "content": user }));
+        let mut body = serde_json::json!({
+            "model": model.model,
+            "messages": messages,
+            "temperature": model.temperature,
+            "stream": stream,
+        });
+        if local {
+            body["reasoning_effort"] = "none".into(); // thinking only makes a translation slow
+        }
+        let mut request = client.post(&endpoint).json(&body);
+        if !model.api_key.trim().is_empty() {
+            request = request.bearer_auth(model.api_key.trim());
+        }
+        request
+    };
+
+    // Ollama silently drops the beginning of a text that exceeds its small default context
+    if local && text.chars().count() > online::MAX_CHUNK_CHARS {
+        let call = &call;
+        let ask = &ask;
+        return online::in_chunks(text, target_code, |part| async move {
+            call.run(ask(part, false), false, |json| chat_piece(json, "message")).await
+        })
+        .await;
     }
-
-    let final_text = full.trim().to_string();
-    let _ = app.emit(
-        "crystal://stream-chunk",
-        StreamChunkEvent {
-            request_id: request_id.to_string(),
-            engine_id: engine_id.to_string(),
-            target_lang: target_code.to_string(),
-            delta: String::new(),
-            full_text: final_text.clone(),
-            done: true,
-            latency_ms: Some(started.elapsed().as_millis() as u64),
-            error: None,
-        },
-    );
-
-    if final_text.is_empty() {
-        return Err(format!("{label} 流式返回为空"));
-    }
-
-    Ok((final_text, label))
+    let field = if model.stream { "delta" } else { "message" };
+    call.run(ask(text, model.stream), model.stream, |json| chat_piece(json, field)).await
 }
 
 pub async fn translate_gemini(
@@ -293,224 +327,93 @@ pub async fn translate_gemini(
     text: &str,
     target_code: &str,
     glossary: &[GlossaryItem],
-) -> Result<(String, String), String> {
+) -> Result<OnlineOutput, String> {
     let api_key = cfg.gemini.api_key.trim();
     if api_key.is_empty() {
         return Err("请先填写 Google Gemini API Key".into());
     }
-    let model = if cfg.gemini.model.trim().is_empty() {
-        "gemini-2.5-flash"
-    } else {
-        cfg.gemini.model.trim()
+    let model = match cfg.gemini.model.trim() {
+        "" => "gemini-2.5-flash",
+        model => model,
     };
-    let label = format!("Gemini · {model}");
-    let client = build_http_client(cfg, 45)?;
-    let (sys_prompt, user_prompt) =
-        build_prompts(text, target_code, &cfg.gemini.style, "", model, glossary);
-
+    let (system, user) = build_prompts(text, target_code, &cfg.gemini.style, "", model, glossary);
     let body = serde_json::json!({
-        "systemInstruction": {
-            "parts": [{ "text": sys_prompt }]
-        },
-        "contents": [{
-            "role": "user",
-            "parts": [{ "text": user_prompt }]
-        }],
-        "generationConfig": {
-            "temperature": 0.2
-        }
+        "systemInstruction": { "parts": [{ "text": system }] },
+        "contents": [{ "role": "user", "parts": [{ "text": user }] }],
+        "generationConfig": { "temperature": 0.2 }
     });
-
-    let started = Instant::now();
-    if !cfg.gemini.stream {
-        let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        );
-        let resp = client
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| format!("{label} 请求失败: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("{label} 返回状态码 {}", resp.status()));
-        }
-        let json: Value = resp.json().await.map_err(|e| e.to_string())?;
-        let out = json
-            .get("candidates")
-            .and_then(|v| v.get(0))
-            .and_then(|v| v.get("content"))
-            .and_then(|v| v.get("parts"))
-            .and_then(|v| v.get(0))
-            .and_then(|v| v.get("text"))
-            .and_then(|v| v.as_str())
-            .ok_or("Gemini 返回内容为空")?
-            .trim()
-            .to_string();
-        return Ok((out, label));
-    }
-
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse&key={api_key}"
-    );
-    let resp = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("{label} 流式请求失败: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("{label} 返回状态码 {}", resp.status()));
-    }
-
-    let mut full = String::new();
-    let mut buf = String::new();
-    let mut stream = resp.bytes_stream();
-
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("{label} 流式中断: {e}"))?;
-        buf.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf.drain(..=pos);
-            if !line.starts_with("data:") {
-                continue;
-            }
-            let data = line.trim_start_matches("data:").trim();
-            if let Ok(parsed) = serde_json::from_str::<Value>(data) {
-                if let Some(delta) = parsed
-                    .get("candidates")
-                    .and_then(|v| v.get(0))
-                    .and_then(|v| v.get("content"))
-                    .and_then(|v| v.get("parts"))
-                    .and_then(|v| v.get(0))
-                    .and_then(|v| v.get("text"))
-                    .and_then(|v| v.as_str())
-                {
-                    if !delta.is_empty() {
-                        full.push_str(delta);
-                        let _ = app.emit(
-                            "crystal://stream-chunk",
-                            StreamChunkEvent {
-                                request_id: request_id.to_string(),
-                                engine_id: "gemini".to_string(),
-                                target_lang: target_code.to_string(),
-                                delta: delta.to_string(),
-                                full_text: full.clone(),
-                                done: false,
-                                latency_ms: None,
-                                error: None,
-                            },
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    let final_text = full.trim().to_string();
-    let _ = app.emit(
-        "crystal://stream-chunk",
-        StreamChunkEvent {
-            request_id: request_id.to_string(),
-            engine_id: "gemini".to_string(),
-            target_lang: target_code.to_string(),
-            delta: String::new(),
-            full_text: final_text.clone(),
-            done: true,
-            latency_ms: Some(started.elapsed().as_millis() as u64),
-            error: None,
-        },
-    );
-
-    if final_text.is_empty() {
-        return Err("Gemini 流式返回为空".into());
-    }
-    Ok((final_text, label))
+    let method = if cfg.gemini.stream { "streamGenerateContent?alt=sse" } else { "generateContent" };
+    // The key goes into a header: addresses end up in logs and error messages
+    let request = build_http_client(cfg, 45)?
+        .post(format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:{method}"))
+        .header("x-goog-api-key", api_key)
+        .json(&body);
+    let call = Call {
+        app,
+        request_id,
+        engine_id: "gemini",
+        target_code,
+        label: format!("Gemini · {model}"),
+    };
+    call.run(request, cfg.gemini.stream, gemini_piece).await
 }
 
-pub async fn probe_ollama_status(endpoint: &str) -> OllamaStatus {
-    let base = endpoint.trim().trim_end_matches('/');
-    let base = if base.is_empty() {
-        "http://127.0.0.1:11434"
-    } else {
-        base
+/// Names of the models that Ollama has, or None if it is not running
+pub async fn ollama_models(endpoint: &str) -> Option<Vec<String>> {
+    let base = match endpoint.trim().trim_end_matches('/').trim_end_matches("/v1") {
+        "" => "http://127.0.0.1:11434",
+        base => base,
     };
+    let response = build_direct_http_client(3).ok()?.get(format!("{base}/api/tags")).send().await.ok()?;
+    let json: Value = response.error_for_status().ok()?.json().await.ok()?;
+    let models = json["models"].as_array().cloned().unwrap_or_default();
+    Some(models.iter().filter_map(|m| m["name"].as_str().map(Into::into)).collect())
+}
 
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(3))
-        .build();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let mut installed_models: Vec<String> = Vec::new();
-    let mut reachable = false;
-    let mut error: Option<String> = None;
-
-    if let Ok(cli) = client {
-        match cli.get(format!("{base}/api/tags")).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                reachable = true;
-                if let Ok(json) = resp.json::<Value>().await {
-                    if let Some(arr) = json.get("models").and_then(|v| v.as_array()) {
-                        for m in arr {
-                            if let Some(name) = m.get("name").and_then(|v| v.as_str()) {
-                                installed_models.push(name.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(resp) => {
-                error = Some(format!("服务响应异常: HTTP {}", resp.status()));
-            }
-            Err(_) => {
-                error = Some("未检测到正在运行的本地 Ollama 服务（可选组件，不影响免 Key 在线翻译与离线简繁）".into());
-            }
+    #[test]
+    fn characters_split_between_packets_stay_whole() {
+        let line = "data: {\"choices\":[{\"delta\":{\"content\":\"你好，世界\"}}]}\n";
+        for cut in 1..line.len() {
+            let mut lines = Lines::default();
+            let mut all = lines.push(&line.as_bytes()[..cut]);
+            all.extend(lines.push(&line.as_bytes()[cut..]));
+            let json: Value = serde_json::from_str(all.concat().strip_prefix("data:").unwrap()).unwrap();
+            assert_eq!(chat_piece(&json, "delta").text, "你好，世界", "cut at {cut}");
         }
+        let mut lines = Lines::default();
+        assert!(lines.push(b"data: end").is_empty());
+        assert_eq!(lines.finish(), ["data: end"]);
     }
 
-    let has_model = |needle: &str| -> bool {
-        let lower = needle.to_lowercase();
-        installed_models
-            .iter()
-            .any(|m| m.to_lowercase().contains(&lower))
-    };
+    #[test]
+    fn thinking_is_not_part_of_the_translation() {
+        assert_eq!(without_thinking("<think>hm\nhm</think>\n\nHello"), "Hello");
+        assert_eq!(without_thinking("<think>still going"), "");
+        assert_eq!(without_thinking("<th"), "");
+        assert_eq!(without_thinking("I <think> so"), "I <think> so");
+        assert_eq!(without_thinking(" Hello "), "Hello");
+    }
 
-    let recommended_models = vec![
-        RecommendedModelInfo {
-            id: "hy-mt1.5-1.8b".into(),
-            name: "Tencent HY-MT1.5 1.8B".into(),
-            size_label: "~1.13 GB (Q4_K_M)".into(),
-            vram_label: "2 GB 显存即可流畅运行".into(),
-            description: "腾讯专为机器翻译打造的前沿轻量模型，支持术语干预、毫秒首字响应，极适合常驻本地翻译。".into(),
-            pull_command: "ollama run hf.co/mradermacher/HY-MT1.5-1.8B-GGUF:Q4_K_M".into(),
-            installed: has_model("hy-mt1.5"),
-        },
-        RecommendedModelInfo {
-            id: "translategemma:4b".into(),
-            name: "Google TranslateGemma 4B".into(),
-            size_label: "~3.3 GB".into(),
-            vram_label: "6 GB 显存（RTX 2060 极佳）".into(),
-            description: "Google 基于 Gemma 3 打造的 55 语种专业翻译模型，长难句语义与中英互译地道度极高。".into(),
-            pull_command: "ollama pull translategemma:4b".into(),
-            installed: has_model("translategemma"),
-        },
-        RecommendedModelInfo {
-            id: "qwen3:4b".into(),
-            name: "Alibaba Qwen3 4B".into(),
-            size_label: "~2.6 GB".into(),
-            vram_label: "4-6 GB 显存".into(),
-            description: "通义千问新一代中英双语模型，兼顾繁简地区习惯与自然流畅润色。".into(),
-            pull_command: "ollama pull qwen3:4b".into(),
-            installed: has_model("qwen3:4b"),
-        },
-    ];
+    #[test]
+    fn own_instructions_still_name_the_language() {
+        let (system, user) = build_prompts("你好", "ja", "natural", "语气亲切", "m", &[]);
+        assert!(system.starts_with("语气亲切") && system.contains("Japanese"));
+        assert_eq!(user, "你好");
+    }
 
-    OllamaStatus {
-        reachable,
-        endpoint: base.to_string(),
-        models: installed_models,
-        recommended_models,
-        error,
+    #[test]
+    fn incomplete_answers_are_errors() {
+        let json = serde_json::json!({ "choices": [{ "message": { "content": "Hel" }, "finish_reason": "length" }] });
+        assert!(check_finish(chat_piece(&json, "message").finish.as_deref()).is_err());
+        assert!(check_finish(Some("stop")).is_ok() && check_finish(None).is_ok());
+        let json = serde_json::json!({ "promptFeedback": { "blockReason": "SAFETY" } });
+        assert!(check_finish(gemini_piece(&json).finish.as_deref()).is_err());
+        let json = serde_json::json!({ "candidates": [{ "content": { "parts": [
+            { "text": "hmm", "thought": true }, { "text": "Hel" }, { "text": "lo" }] }, "finishReason": "STOP" }] });
+        assert_eq!(gemini_piece(&json).text, "Hello");
     }
 }

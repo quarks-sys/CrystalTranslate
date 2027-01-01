@@ -292,16 +292,18 @@ impl Storage {
         limit: usize,
     ) -> Result<Vec<HistoryRecord>, String> {
         let conn = self.conn.lock();
-        let pattern = format!("%{}%", query.trim());
+        // % and _ are wildcards in LIKE, but people type them as normal characters
+        let plain = query.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let pattern = format!("%{plain}%");
         let sql = if favorites_only {
             "SELECT id, source_text, translated_text, detected_lang, target_lang, engine_label, source_app, is_favorite, created_at
              FROM history
-             WHERE is_favorite = 1 AND (source_text LIKE ?1 OR translated_text LIKE ?1)
+             WHERE is_favorite = 1 AND (source_text LIKE ?1 ESCAPE '\\' OR translated_text LIKE ?1 ESCAPE '\\')
              ORDER BY created_at DESC LIMIT ?2"
         } else {
             "SELECT id, source_text, translated_text, detected_lang, target_lang, engine_label, source_app, is_favorite, created_at
              FROM history
-             WHERE source_text LIKE ?1 OR translated_text LIKE ?1
+             WHERE source_text LIKE ?1 ESCAPE '\\' OR translated_text LIKE ?1 ESCAPE '\\'
              ORDER BY created_at DESC LIMIT ?2"
         };
 
@@ -608,6 +610,25 @@ mod tests {
             s.conn.lock().query_row(sql, params![key], |r| r.get::<_, i64>(0)).unwrap() == 1
         };
         assert!(has("k1") && has("new") && !has("k2"));
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn search_takes_special_characters_literally() {
+        let dir = std::env::temp_dir().join(format!("crystal-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Storage::open(&dir, false).unwrap();
+        for text in ["涨了100%", "涨了1000", "a_b", "axb", "c\\d"] {
+            s.insert_history(text, "x", "zh-Hans", "en", "test", "", 500).unwrap();
+        }
+        let find = |q: &str| -> Vec<String> {
+            s.list_history(q, false, 50).unwrap().into_iter().map(|r| r.source_text).collect()
+        };
+        assert_eq!(find("100%"), ["涨了100%"]);
+        assert_eq!(find("a_b"), ["a_b"]);
+        assert_eq!(find("c\\d"), ["c\\d"]);
+        assert_eq!(find("").len(), 5);
         drop(s);
         std::fs::remove_dir_all(&dir).unwrap();
     }

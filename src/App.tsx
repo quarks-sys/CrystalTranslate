@@ -4,10 +4,12 @@ import { DEFAULT_APP_CONFIG, formatHoldKeyLabel } from "./lib/defaults";
 import { useAppearance } from "./lib/appearance";
 import {
   getConfig,
+  getShortcutProblems,
   getStats,
   isTauriRuntime,
   onConfigUpdated,
   onMainPrefillText,
+  onShortcutProblems,
   onToggleStateChanged,
   pageReady,
   saveConfig,
@@ -23,6 +25,8 @@ import { GlossaryPage } from "./pages/GlossaryPage";
 import { TriggerSettingsPage } from "./pages/TriggerSettingsPage";
 import { EnginesSettingsPage } from "./pages/EnginesSettingsPage";
 import { GeneralSettingsPage } from "./pages/GeneralSettingsPage";
+import { DiagnosisPage } from "./pages/DiagnosisPage";
+import { version } from "../package.json";
 
 export const App: React.FC = () => {
   const [config, setConfig] = useState<AppConfig>(DEFAULT_APP_CONFIG);
@@ -30,6 +34,7 @@ export const App: React.FC = () => {
   const [loaded, setLoaded] = useState(!isTauriRuntime());
   const [stats, setStats] = useState<StatsSummary | null>(null);
   const [prefillText, setPrefillText] = useState("");
+  const [takenShortcuts, setTakenShortcuts] = useState<string[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const saveTimerRef = useRef<number | null>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
@@ -80,10 +85,12 @@ export const App: React.FC = () => {
         trigger: { ...prev.trigger, enabled },
       }));
       pushToast(
-        enabled ? "全局划词翻译已开启" : "全局划词翻译已暂停",
+        enabled ? "划词翻译已开启" : "划词翻译已暂停",
         enabled ? "success" : "warning"
       );
     });
+    void getShortcutProblems().then(setTakenShortcuts).catch(() => {});
+    const u4 = onShortcutProblems(setTakenShortcuts);
     const openWithText = (text: string) => {
       setPrefillText(text);
       setActivePage("workspace");
@@ -98,6 +105,7 @@ export const App: React.FC = () => {
       u1.then((u) => u()).catch(() => {});
       u2.then((u) => u()).catch(() => {});
       u3.then((u) => u()).catch(() => {});
+      u4.then((u) => u()).catch(() => {});
     };
   }, [pushToast, refreshStats]);
 
@@ -156,7 +164,7 @@ export const App: React.FC = () => {
       }
     } else {
       pushToast(
-        enabled ? "全局划词翻译已开启" : "全局划词翻译已暂停",
+        enabled ? "划词翻译已开启" : "划词翻译已暂停",
         enabled ? "success" : "warning"
       );
     }
@@ -209,6 +217,7 @@ export const App: React.FC = () => {
                 onToggleEnabled={(en) => void handleToggleGlobalEnabled(en)}
                 onOpenAdvanced={() => setActivePage("trigger")}
                 onOpenHistory={() => setActivePage("history")}
+                onOpenDiagnosis={() => setActivePage("diagnosis")}
                 onToast={pushToast}
               />
             )}
@@ -243,7 +252,11 @@ export const App: React.FC = () => {
             )}
 
             {activePage === "trigger" && (
-              <TriggerSettingsPage config={config} onUpdateConfig={updateConfig} />
+              <TriggerSettingsPage
+                config={config}
+                takenShortcuts={takenShortcuts}
+                onUpdateConfig={updateConfig}
+              />
             )}
 
             {activePage === "engines" && (
@@ -254,9 +267,12 @@ export const App: React.FC = () => {
               />
             )}
 
+            {activePage === "diagnosis" && <DiagnosisPage version={version} onToast={pushToast} />}
+
             {activePage === "general" && (
               <GeneralSettingsPage
                 config={config}
+                version={version}
                 stats={stats}
                 onUpdateConfig={updateConfig}
                 onToast={pushToast}

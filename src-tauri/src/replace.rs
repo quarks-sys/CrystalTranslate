@@ -1,7 +1,7 @@
 //! The main flow: the selected text turns into its translation in place, like an input method.
 
 use crate::capture::{self, clipboard, uia};
-use crate::engines::run_translation;
+use crate::engines::{run_translation, Request};
 use crate::hook::{arm_undo, input_count};
 use crate::lang::{detect_language, router::direct_target};
 use crate::light::Light;
@@ -19,6 +19,7 @@ struct BusyGuard;
 
 impl Drop for BusyGuard {
     fn drop(&mut self) {
+        clipboard::forget_kept();
         BUSY.store(false, Ordering::SeqCst);
     }
 }
@@ -86,6 +87,9 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
     if core.is_empty() {
         return Err("没有取到选中的文字，请先选中再按快捷键".into());
     }
+    if !core.chars().any(char::is_alphabetic) {
+        return Err("选中的内容里没有要翻译的文字".into());
+    }
     let chars = core.chars().count();
     if chars > MAX_CHARS {
         return Err(format!("选中了 {chars} 个字，一次最多 {MAX_CHARS} 个，请分段翻译"));
@@ -104,17 +108,17 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
         "auto_hybrid" | "google" | "bing" | "deepl" | "opencc"
     );
     let limit = Duration::from_secs(if online { 10 } else { 50 });
-    let translation = run_translation(
-        app,
-        &cfg,
-        &state.storage,
-        None,
-        core,
-        Some(&target),
-        None,
-        &window.process_name,
-        !window.is_self,
-    );
+    let request = Request {
+        id: None,
+        text: core,
+        target: Some(&target),
+        engine: None,
+        source_app: &window.process_name,
+        record_history: !window.is_self,
+        compare: false, // only one translation can take the place of the text
+        use_cache: true,
+    };
+    let translation = run_translation(app, &cfg, &state.storage, request);
     let response = tokio::time::timeout(limit, translation)
         .await
         .map_err(|_| "网络太慢，没有等到译文，原文没有改动。请检查网络后再试")?;
@@ -125,7 +129,7 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
         .map(|r| (r.translated_text.trim().to_string(), r.engine_label.clone()))
         .ok_or_else(|| {
             let reason = response.results.iter().find_map(|r| r.error.clone());
-            format!("翻译失败，原文没有改动。{}", reason.unwrap_or_default())
+            format!("没有翻译，原文没有改动。{}", reason.unwrap_or_default())
         })?;
     let translated_ms = started.elapsed().as_millis();
     if translated == core {

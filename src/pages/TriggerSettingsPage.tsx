@@ -1,30 +1,30 @@
-import React, { useState } from "react";
-import { Plus, X } from "lucide-react";
+import React from "react";
 import {
   AppConfig,
   HoldTriggerKey,
   TargetLang,
   TraditionalVariant,
 } from "../lib/types";
-import { canTapHoldKey, formatHoldKeyLabel, HOLD_KEY_OPTIONS } from "../lib/defaults";
+import { ALL_TARGETS, canTapHoldKey, formatHoldKeyLabel, HOLD_KEY_OPTIONS } from "../lib/defaults";
 import { SettingRangeRow, SettingRow, SettingToggleRow } from "../components/ui/SettingRow";
 import { PortalSelect } from "../components/ui/PortalSelect";
-import { Button } from "../components/ui/Button";
+import { ProgramPicker } from "../components/ui/ProgramPicker";
 import { HotkeyInput } from "../components/ui/HotkeyInput";
 
 const COMMON_SHORTCUTS = ["C", "V", "X", "A", "S", "Y", "F", "P", "N", "W", "T"].map((k) => `Ctrl+${k}`);
 
 interface TriggerSettingsPageProps {
   config: AppConfig;
+  /** Shortcuts that another program already uses. */
+  takenShortcuts: string[];
   onUpdateConfig: (next: AppConfig) => void;
 }
 
 export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
   config,
+  takenShortcuts,
   onUpdateConfig,
 }) => {
-  const [newBlacklistProc, setNewBlacklistProc] = useState("");
-
   const patchTrigger = (partial: Partial<AppConfig["trigger"]>) => {
     onUpdateConfig({
       ...config,
@@ -66,23 +66,6 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
       ]
         .filter(Boolean)
         .join("；");
-
-  const addBlacklist = () => {
-    const clean = newBlacklistProc.trim();
-    if (!clean) return;
-    if (!config.trigger.blacklistProcesses.includes(clean)) {
-      patchTrigger({
-        blacklistProcesses: [...config.trigger.blacklistProcesses, clean],
-      });
-    }
-    setNewBlacklistProc("");
-  };
-
-  const removeBlacklist = (name: string) => {
-    patchTrigger({
-      blacklistProcesses: config.trigger.blacklistProcesses.filter((x) => x !== name),
-    });
-  };
 
   return (
     <div className="space-y-4 pb-6">
@@ -134,9 +117,7 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
                 value={secondaryTarget}
                 onChange={(secondaryTarget) => patchTrigger({ secondaryTarget })}
                 options={[
-                  { value: "zh-TW", label: "繁体" },
-                  { value: "en", label: "英文" },
-                  { value: "zh-Hans", label: "简体" },
+                  ...ALL_TARGETS,
                   // Two languages at once only fit on the floating card
                   ...(!directReplace || secondaryTarget === "both"
                     ? [{ value: "both" as const, label: "英文 + 繁体" }]
@@ -200,6 +181,7 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
               value={config.trigger.selectThenHotkey}
               onChange={(selectThenHotkey) => patchTrigger({ selectThenHotkey })}
               validate={checkHotkey("selectThenHotkey")}
+              taken={takenShortcuts.includes(config.trigger.selectThenHotkey)}
             />
           </div>
         </SettingRow>
@@ -210,6 +192,7 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
               value={config.trigger.globalToggleHotkey}
               onChange={(globalToggleHotkey) => patchTrigger({ globalToggleHotkey })}
               validate={checkHotkey("globalToggleHotkey")}
+              taken={takenShortcuts.includes(config.trigger.globalToggleHotkey)}
             />
           </div>
         </SettingRow>
@@ -217,12 +200,15 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
 
       <section className="crystal-surface px-5 pt-4 pb-1">
         <h2 className="type-section-title pb-2">语言细节</h2>
-        <SettingToggleRow
-          title="悬浮卡同时显示英文和繁体"
-          description="选中简体中文时生效，原地翻译不受影响"
-          checked={config.routing.simplifiedTarget === "both"}
-          onChange={(both) => patchRouting({ simplifiedTarget: both ? "both" : "en" })}
-        />
+        {/* Part of the same setting as the language on the home page, so it only refines English */}
+        {["en", "both"].includes(config.routing.simplifiedTarget) && (
+          <SettingToggleRow
+            title="悬浮卡同时显示英文和繁体"
+            description="选中简体中文时生效；原地翻译仍然变成英文"
+            checked={config.routing.simplifiedTarget === "both"}
+            onChange={(both) => patchRouting({ simplifiedTarget: both ? "both" : "en" })}
+          />
+        )}
         <SettingRow title="繁体中文翻译成">
           <PortalSelect<AppConfig["routing"]["traditionalTarget"]>
             className="w-[240px]!"
@@ -254,7 +240,7 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
         />
         <SettingToggleRow
           title="简繁互转在本机完成"
-          description="使用内置的 OpenCC，不联网、免费、几乎没有等待"
+          description="不联网，几乎没有等待"
           checked={config.routing.useOpenccForChineseConversion}
           onChange={(useOpenccForChineseConversion) => patchRouting({ useOpenccForChineseConversion })}
         />
@@ -290,39 +276,10 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
             <div className="type-label">不触发的软件</div>
             <p className="type-caption mt-1">这些软件在前台时，划词不会有反应</p>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {config.trigger.blacklistProcesses.map((proc) => (
-              <span key={proc} className="crystal-tag">
-                <span className="font-mono">{proc}</span>
-                <button
-                  type="button"
-                  onClick={() => removeBlacklist(proc)}
-                  className="cursor-pointer hover:text-[var(--danger)]"
-                  aria-label={`移除 ${proc}`}
-                >
-                  <X size={12} />
-                </button>
-              </span>
-            ))}
-          </div>
-          <div className="flex items-center gap-2 max-w-md pt-1">
-            <input
-              type="text"
-              value={newBlacklistProc}
-              onChange={(e) => setNewBlacklistProc(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  addBlacklist();
-                }
-              }}
-              placeholder="程序名，例如 Photoshop.exe"
-              className="crystal-input font-mono flex-1"
-            />
-            <Button size="md" variant="secondary" icon={<Plus size={13} />} onClick={addBlacklist}>
-              添加
-            </Button>
-          </div>
+          <ProgramPicker
+            value={config.trigger.blacklistProcesses}
+            onChange={(blacklistProcesses) => patchTrigger({ blacklistProcesses })}
+          />
         </div>
       </section>
     </div>

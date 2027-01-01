@@ -20,9 +20,12 @@ import {
   showDemoPopup,
   translateText,
 } from "../lib/tauriApi";
+import { ALL_TARGETS } from "../lib/defaults";
+import { previewResponse } from "../lib/preview";
+import { speak } from "../lib/speech";
 import { Button } from "../components/ui/Button";
+import { PortalSelect } from "../components/ui/PortalSelect";
 import { Tag } from "../components/ui/Tag";
-import { SegmentedControl } from "../components/ui/SegmentedControl";
 import { WaitingLight } from "../components/ui/WaitingLight";
 
 interface WorkspacePageProps {
@@ -35,10 +38,10 @@ interface WorkspacePageProps {
 }
 
 const SAMPLE_SNIPPETS = [
-  { label: "简体 → 英文/繁体", text: "按住快捷键并选取文字，自动识别语言并快速呈现流畅译文。" },
-  { label: "繁体 → 简体", text: "使用滑鼠選取螢幕上的繁體中文軟體說明，瞬間轉換成大陸常用簡體詞彙。" },
-  { label: "English → 中文", text: "Translucent liquid glass surfaces refract ambient light without harsh borders." },
-  { label: "惯用词测试", text: "这台电脑的内存和鼠标驱动已经在最新版软件里完成优化。" },
+  { label: "简体中文", text: "今天天气很好，我们一起去公园散步吧。" },
+  { label: "繁体中文", text: "我用滑鼠打開軟體，把影片存到硬碟裡。" },
+  { label: "英文", text: "Please send me the report before Friday." },
+  { label: "日文", text: "明日の会議は午前十時に始まります。" },
 ];
 
 type PlaygroundTarget = "auto" | TargetLang;
@@ -71,6 +74,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     let active = true;
     const unlistenPromise = onStreamChunk((chunk) => {
       if (!active) return;
+      if (chunk.requestId !== `test-${latestRequest.current}`) return;
       const key = `${chunk.engineId}::${chunk.targetLang}`;
       setStreamMap((prev) => ({ ...prev, [key]: chunk.fullText }));
     });
@@ -94,35 +98,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     if (!isTauriRuntime()) {
       setTimeout(() => {
         if (request !== latestRequest.current) return;
-        setResponse({
-          requestId: "preview",
-          sourceText: src,
-          detectedLang: "zh-Hans",
-          detectedLabel: "简体中文",
-          timestamp: Date.now(),
-          results: [
-            {
-              engineId: "google",
-              engineLabel: "Google 极速翻译（预览模式）",
-              targetLang: "en",
-              targetLabel: "英文",
-              translatedText:
-                "Hold the hotkey and highlight any text to automatically detect the language and display a smooth translation.",
-              latencyMs: 148,
-              fromCache: false,
-            },
-            {
-              engineId: "opencc",
-              engineLabel: "OpenCC 离线 · 台湾正体",
-              targetLang: "zh-TW",
-              targetLabel: "繁体中文 (台湾)",
-              translatedText:
-                "按住快捷鍵並選取文字，自動識別語言並快速呈現流暢譯文。",
-              latencyMs: 1,
-              fromCache: false,
-            },
-          ],
-        });
+        setResponse(previewResponse(src));
         setLoading(false);
       }, 240);
       return;
@@ -134,6 +110,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         targetOverride: mode === "auto" ? null : mode,
         sourceApp: "试译",
         recordHistory: true,
+        requestId: `test-${request}`,
       });
       onRefreshStats();
       if (request === latestRequest.current) setResponse(res);
@@ -157,26 +134,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
   };
 
-  const handleSpeak = (text: string, lang: string) => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = lang.startsWith("en") ? "en-US" : lang === "zh-TW" ? "zh-TW" : "zh-CN";
-    window.speechSynthesis.speak(u);
-  };
-
   const handleDemoPopup = async () => {
     const sample =
       inputText.trim() ||
-      "按住快捷键并选取文字，即可自动翻译为英文或繁体中文。";
+      "选中文字，按一下快捷键就能看到译文。";
     if (!isTauriRuntime()) {
-      onToast("桌面端运行后将在鼠标位置弹出真实悬浮译卡", "accent");
+      onToast("这里只是预览，请在软件里试", "accent");
       return;
     }
     try {
       await showDemoPopup(sample);
     } catch (e) {
-      onToast(`演示弹窗启动失败：${String(e)}`, "danger");
+      onToast(`悬浮卡没有打开：${String(e)}`, "danger");
     }
   };
 
@@ -201,8 +170,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
       <section className="crystal-surface p-5 space-y-4">
         <div className="flex justify-end">
-          <SegmentedControl<PlaygroundTarget>
-            size="xs"
+          <PortalSelect<PlaygroundTarget>
+            className="w-[168px]!"
             value={targetMode}
             onChange={(next) => {
               setTargetMode(next);
@@ -210,13 +179,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 void runTranslate(inputText, next);
               }
             }}
-            options={[
-              { value: "auto", label: "自动" },
-              { value: "en", label: "译为英文" },
-              { value: "zh-TW", label: "转为繁体" },
-              { value: "zh-Hans", label: "转为简体" },
-              { value: "both", label: "英文 + 繁体" },
-            ]}
+            options={[{ value: "auto", label: "自动选择语言" }, ...ALL_TARGETS]}
           />
         </div>
 
@@ -234,7 +197,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 }
               }}
               rows={6}
-              placeholder="输入中文或英文，按 Ctrl+Enter 翻译"
+              placeholder="输入文字，按 Ctrl+Enter 翻译"
               className="crystal-input crystal-scroll selectable-text resize-none leading-relaxed"
               style={{ minHeight: 192, padding: 16, fontSize: 15 }}
             />
@@ -242,7 +205,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               <span className="type-caption">
                 {response
                   ? `识别为${response.detectedLabel}`
-                  : "自动识别简体、繁体和英文"}
+                  : "自动识别输入的语言"}
               </span>
               <div className="flex items-center gap-2">
                 {inputText && (
@@ -317,7 +280,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
-                            onClick={() => handleSpeak(item.translatedText, item.targetLang)}
+                            onClick={() => speak(item.translatedText, item.targetLang)}
                             className="w-6 h-6 flex items-center justify-center cursor-pointer hover:bg-[var(--accent-soft)]"
                             style={{ borderRadius: "var(--r-pill)", color: "var(--text2)" }}
                             title="朗读译文"

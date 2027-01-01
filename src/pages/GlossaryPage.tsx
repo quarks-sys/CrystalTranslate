@@ -7,7 +7,7 @@ import {
   isTauriRuntime,
   upsertGlossaryItem,
 } from "../lib/tauriApi";
-import { formatLang } from "../lib/defaults";
+import { ALL_TARGETS, formatLang } from "../lib/defaults";
 import { Button } from "../components/ui/Button";
 import { PortalSelect } from "../components/ui/PortalSelect";
 import { Tag } from "../components/ui/Tag";
@@ -44,7 +44,7 @@ export const GlossaryPage: React.FC<GlossaryPageProps> = ({
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sourceTerm.trim() || !targetTerm.trim()) {
-      onToast("请填写原文术语与期望译文", "warning");
+      onToast("请填写原文和译文", "warning");
       return;
     }
     if (!isTauriRuntime()) {
@@ -76,7 +76,7 @@ export const GlossaryPage: React.FC<GlossaryPageProps> = ({
       setTargetTerm("");
       setNote("");
       onStatsChanged();
-      onToast("已添加自定义术语规则", "success");
+      onToast("已添加", "success");
     } catch (err) {
       onToast(String(err), "danger");
     }
@@ -91,7 +91,7 @@ export const GlossaryPage: React.FC<GlossaryPageProps> = ({
       await deleteGlossaryItem(id);
       setItems((prev) => prev.filter((x) => x.id !== id));
       onStatsChanged();
-      onToast("已移除术语", "accent");
+      onToast("已删除", "accent");
     } catch (err) {
       onToast(String(err), "danger");
     }
@@ -127,10 +127,8 @@ export const GlossaryPage: React.FC<GlossaryPageProps> = ({
             value={targetLang}
             onChange={setTargetLang}
             options={[
-              { value: "all", label: "全部目标语言" },
-              { value: "en", label: "仅译为英文时" },
-              { value: "zh-TW", label: "仅译为台湾繁体时" },
-              { value: "zh-Hans", label: "仅译为简体中文时" },
+              { value: "all", label: "所有语言" },
+              ...ALL_TARGETS.map((t) => ({ value: t.value as string, label: `只在翻译成${t.label}时` })),
             ]}
           />
           <div className="flex items-center gap-2">

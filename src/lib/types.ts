@@ -23,9 +23,10 @@ export type HoldTriggerKey =
   | "backquote"
   | "f2";
 
-export type SimplifiedTargetMode = "en" | "zh-Hant" | "both";
+export type ForeignLang = "ja" | "ko" | "fr" | "de" | "es" | "pt" | "it" | "ru" | "vi" | "th";
+export type SimplifiedTargetMode = "en" | "zh-Hant" | "both" | ForeignLang;
 export type TraditionalVariant = "zh-TW" | "zh-HK" | "zh-Hant";
-export type TargetLang = "en" | "zh-Hans" | "zh-TW" | "zh-HK" | "zh-Hant" | "both";
+export type TargetLang = "en" | "zh-Hans" | "zh-TW" | "zh-HK" | "zh-Hant" | "both" | ForeignLang;
 export type DetectedLang = "zh-Hans" | "zh-Hant" | "zh-Neutral" | "en" | "other";
 
 export type EngineId =
@@ -72,7 +73,6 @@ export interface RoutingConfig {
   simplifiedTarget: SimplifiedTargetMode;
   englishTarget: "zh-Hans" | "zh-TW" | "zh-HK" | "zh-Hant";
   traditionalTarget: "zh-Hans" | "en";
-  otherTarget: "zh-Hans" | "en" | "zh-TW";
   traditionalVariant: TraditionalVariant;
   useOpenccForChineseConversion: boolean;
   openccRegionalIdioms: boolean;
@@ -126,7 +126,6 @@ export interface GeneralConfig {
   popupFontSize: number;
   saveHistory: boolean;
   maxHistoryItems: number;
-  playSoundOnCopy: boolean;
   onboarded: boolean;
   trayHintShown: boolean;
 }
@@ -154,7 +153,6 @@ export interface EngineResult {
   dictEntries?: DictEntry[];
   latencyMs: number;
   fromCache: boolean;
-  streaming?: boolean;
   error?: string | null;
 }
 
@@ -182,17 +180,15 @@ export interface PopupPayload {
   sourceApp?: string | null;
   cursorX: number;
   cursorY: number;
+  pinned: boolean;
 }
 
 export interface StreamChunkEvent {
   requestId: string;
   engineId: string;
   targetLang: string;
-  delta: string;
   fullText: string;
   done: boolean;
-  latencyMs?: number;
-  error?: string | null;
 }
 
 export interface HistoryRecord {
@@ -226,22 +222,6 @@ export interface StatsSummary {
   dataDir: string;
 }
 
-export interface OllamaStatus {
-  reachable: boolean;
-  endpoint: string;
-  models: string[];
-  recommendedModels: {
-    id: string;
-    name: string;
-    sizeLabel: string;
-    vramLabel: string;
-    description: string;
-    pullCommand: string;
-    installed: boolean;
-  }[];
-  error?: string | null;
-}
-
 export interface OptionalResourceItem {
   id: string;
   category: string;
@@ -263,6 +243,8 @@ export interface ResourceEnvInfo {
   ollamaInstalled: boolean;
   ollamaRunning: boolean;
   ollamaEndpoint: string;
+  /** Installed models that can be chosen. */
+  models: string[];
   configPath: string;
   scriptPath: string;
   resources: OptionalResourceItem[];
@@ -277,4 +259,22 @@ export interface ResourceLogEvent {
 export interface PracticeEvent {
   stage: "working" | "done" | "failed";
   message: string;
+}
+
+export interface DiagnosisCheck {
+  title: string;
+  status: "ok" | "warn" | "bad";
+  message: string;
+}
+
+export interface RunningApp {
+  processName: string;
+  title: string;
+  elevated: boolean;
+}
+
+export interface UpdateInfo {
+  current: string;
+  newer: string | null;
+  prerelease: boolean;
 }

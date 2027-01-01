@@ -8,6 +8,7 @@ import {
   Square,
   X,
 } from "lucide-react";
+import { version } from "../../../package.json";
 import { isTauriRuntime } from "../../lib/tauriApi";
 import { PortalTooltip } from "../ui/PortalTooltip";
 
@@ -99,7 +100,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <span className="text-[13px] font-semibold tracking-tight whitespace-nowrap" style={{ color: "var(--text)" }}>
             CrystalTranslate
           </span>
-          <span className="type-caption">v1.1.2</span>
+          <span className="type-caption">v{version}</span>
         </div>
 
         {advanced && (

@@ -2,18 +2,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   AppConfig,
+  DiagnosisCheck,
   GlossaryItem,
   HistoryRecord,
-  OllamaStatus,
   PopupPayload,
   PracticeEvent,
   ReplaceUndoneEvent,
   ResourceEnvInfo,
   ResourceLogEvent,
+  RunningApp,
   StatsSummary,
   StreamChunkEvent,
   TargetLang,
   TranslationResponse,
+  UpdateInfo,
 } from "./types";
 
 export const isTauriRuntime = (): boolean =>
@@ -49,6 +51,8 @@ export async function translateText(params: {
   engineOverride?: string | null;
   sourceApp?: string | null;
   recordHistory?: boolean;
+  /** Comes back with streamed text, to tell it apart from other translations. */
+  requestId?: string;
 }): Promise<TranslationResponse> {
   return invoke<TranslationResponse>("translate_text", {
     text: params.text,
@@ -56,6 +60,7 @@ export async function translateText(params: {
     engineOverride: params.engineOverride ?? null,
     sourceApp: params.sourceApp ?? null,
     recordHistory: params.recordHistory ?? true,
+    requestId: params.requestId ?? null,
   });
 }
 
@@ -118,10 +123,6 @@ export async function backupSettings(): Promise<void> {
 
 export async function clearCache(): Promise<void> {
   return invoke<void>("clear_cache");
-}
-
-export async function checkOllamaStatus(endpoint?: string): Promise<OllamaStatus> {
-  return invoke<OllamaStatus>("check_ollama_status", { endpoint: endpoint ?? null });
 }
 
 export async function testEngineConnection(engineId: string): Promise<{ ok: boolean; latencyMs: number; message: string }> {
@@ -221,4 +222,29 @@ export async function getAiInstallPrompt(resourceIds: string[]): Promise<string>
 
 export async function onResourceLog(cb: (ev: ResourceLogEvent) => void): Promise<UnlistenFn> {
   return listen<ResourceLogEvent>("crystal://resource-log", (e) => cb(e.payload));
+}
+
+/** Shortcuts that another program already uses, as written in the settings. */
+export async function getShortcutProblems(): Promise<string[]> {
+  return invoke<string[]>("get_shortcut_problems");
+}
+
+export async function onShortcutProblems(cb: (shortcuts: string[]) => void): Promise<UnlistenFn> {
+  return listen<string[]>("crystal://shortcut-problems", (e) => cb(e.payload));
+}
+
+export async function runDiagnosis(): Promise<DiagnosisCheck[]> {
+  return invoke<DiagnosisCheck[]>("run_diagnosis");
+}
+
+export async function listRunningApps(): Promise<RunningApp[]> {
+  return invoke<RunningApp[]>("list_running_apps");
+}
+
+export async function checkUpdate(): Promise<UpdateInfo> {
+  return invoke<UpdateInfo>("check_update");
+}
+
+export async function openDownloadPage(): Promise<void> {
+  return invoke<void>("open_download_page");
 }

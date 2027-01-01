@@ -2,6 +2,7 @@ pub mod clipboard;
 pub mod uia;
 
 use crate::config::TriggerConfig;
+use crate::diagnosis::is_same_program;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Our own windows ignore the trigger, except while the practice box has focus
@@ -40,7 +41,8 @@ pub fn get_foreground_info() -> ForegroundInfo {
             PROCESS_QUERY_LIMITED_INFORMATION,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+            GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsZoomed,
+            GWL_STYLE, WS_THICKFRAME,
         };
 
         let hwnd = GetForegroundWindow();
@@ -93,7 +95,11 @@ pub fn get_foreground_info() -> ForegroundInfo {
                     && rect.bottom >= m.bottom;
                 // Exclude Windows desktop shell (explorer.exe) from fullscreen suppression
                 let lower = process_name.to_lowercase();
-                if covers && lower != "explorer.exe" && !lower.is_empty() {
+                // With a hidden taskbar a maximized window covers the screen too, but it can still
+                // be resized. Games and full-screen videos cannot.
+                let resizable = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
+                let only_maximized = IsZoomed(hwnd).as_bool() && resizable;
+                if covers && !only_maximized && lower != "explorer.exe" && !lower.is_empty() {
                     is_fullscreen = true;
                 }
             }
@@ -124,13 +130,7 @@ pub fn should_ignore_foreground(info: &ForegroundInfo, cfg: &TriggerConfig) -> b
         return true;
     }
     if !info.process_name.is_empty() {
-        let lower = info.process_name.to_lowercase();
-        for blocked in &cfg.blacklist_processes {
-            let b = blocked.trim().to_lowercase();
-            if !b.is_empty() && (lower == b || lower == format!("{b}.exe")) {
-                return true;
-            }
-        }
+        return cfg.blacklist_processes.iter().any(|b| is_same_program(b, &info.process_name));
     }
     false
 }
@@ -176,7 +176,10 @@ pub fn capture_selected_text(cfg: &TriggerConfig) -> Option<CaptureResult> {
         }
     }
 
-    if let Ok(Some(text)) = clipboard::copy_selection(hosts_terminal(&fg.process_name), cfg.restore_clipboard) {
+    let copied = clipboard::copy_selection(hosts_terminal(&fg.process_name), cfg.restore_clipboard);
+    // The card may stay open for long, and a copied picture is large
+    clipboard::forget_kept();
+    if let Ok(Some(text)) = copied {
         let cleaned = text.trim().to_string();
         if !cleaned.is_empty() {
             return Some(CaptureResult {

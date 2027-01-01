@@ -7,6 +7,8 @@ interface HotkeyInputProps {
   disabled?: boolean;
   /** Returns why the shortcut can't be used, or null when it is fine. */
   validate?: (next: string) => string | null;
+  /** Another program already uses the shortcut. */
+  taken?: boolean;
 }
 
 /** Click, then press the keys. Esc cancels, Backspace or Delete turns the shortcut off. */
@@ -16,6 +18,7 @@ export const HotkeyInput: React.FC<HotkeyInputProps> = ({
   ariaLabel,
   disabled,
   validate,
+  taken = false,
 }) => {
   const [recording, setRecording] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -83,9 +86,9 @@ export const HotkeyInput: React.FC<HotkeyInputProps> = ({
         onKeyDown={onKeyDown}
         className="crystal-input font-mono cursor-pointer"
       />
-      {problem && (
+      {(problem || (taken && !recording)) && (
         <p className="type-caption" role="alert" style={{ color: "var(--danger)" }}>
-          {problem}
+          {problem ?? "已被其他软件占用，请换一个"}
         </p>
       )}
     </div>

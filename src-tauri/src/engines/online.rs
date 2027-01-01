@@ -1,5 +1,7 @@
 use crate::config::EnginesConfig;
+use super::explain::request_error;
 use crate::engines::DictEntry;
+use crate::lang::table;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use reqwest::{Client, Proxy};
@@ -178,50 +180,6 @@ pub fn detect_windows_system_proxy() -> Option<String> {
     None
 }
 
-fn map_google_target(target_code: &str) -> &str {
-    match target_code {
-        "zh-Hans" => "zh-CN",
-        "zh-TW" => "zh-TW",
-        "zh-HK" => "zh-TW",
-        "zh-Hant" => "zh-TW",
-        "en" => "en",
-        other => other,
-    }
-}
-
-fn map_bing_target(target_code: &str) -> &str {
-    match target_code {
-        "zh-Hans" => "zh-Hans",
-        "zh-TW" | "zh-HK" | "zh-Hant" => "zh-Hant",
-        "en" => "en",
-        other => other,
-    }
-}
-
-fn map_deepl_target(target_code: &str) -> &str {
-    match target_code {
-        "zh-Hans" => "ZH-HANS",
-        "zh-TW" | "zh-HK" | "zh-Hant" => "ZH-HANT",
-        "en" => "EN-US",
-        other => other,
-    }
-}
-
-fn map_mymemory_pair(detected_code: &str, target_code: &str) -> (&'static str, &'static str) {
-    let src = match detected_code {
-        "en" => "en",
-        "zh-Hant" => "zh-TW",
-        "zh-Hans" | "zh-Neutral" => "zh-CN",
-        _ => "en",
-    };
-    let dst = match target_code {
-        "en" => "en",
-        "zh-TW" | "zh-HK" | "zh-Hant" => "zh-TW",
-        _ => "zh-CN",
-    };
-    (src, dst)
-}
-
 /// Wait this long for the first channel before asking the second one as well
 const PROXY_HEAD_START: Duration = Duration::from_millis(50);
 const DIRECT_HEAD_START: Duration = Duration::from_millis(600);
@@ -312,7 +270,7 @@ pub async fn warm_up(cfg: &EnginesConfig) {
 }
 
 /// Bing accepts 1000 characters at a time, and Google rejects long addresses
-const MAX_CHUNK_CHARS: usize = 900;
+pub const MAX_CHUNK_CHARS: usize = 900;
 
 /// Cut after a line, else a sentence, else a comma or space. Joining the parts gives the input.
 fn split_chunks(text: &str, max_chars: usize) -> Vec<&str> {
@@ -343,7 +301,7 @@ fn split_chunks(text: &str, max_chars: usize) -> Vec<&str> {
 
 /// Translate long text in parts at the same time. If one part fails, all of it fails, so the
 /// user never gets a text with missing sentences.
-async fn in_chunks<'a, Fut>(
+pub async fn in_chunks<'a, Fut>(
     text: &'a str,
     target_code: &str,
     translate: impl Fn(&'a str) -> Fut,
@@ -445,7 +403,7 @@ async fn translate_google_gtx(
     text: &str,
     target_code: &str,
 ) -> Result<OnlineOutput, String> {
-    let tl = map_google_target(target_code);
+    let tl = table::find(target_code).google;
     let url = format!(
         "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={}&dt=t&dt=bd&dt=rm&q={}",
         tl,
@@ -456,7 +414,7 @@ async fn translate_google_gtx(
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("Google GTX 连接失败: {e}"))?;
+        .map_err(|e| request_error("Google GTX 连接失败", e))?;
 
     if !resp.status().is_success() {
         if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -468,7 +426,7 @@ async fn translate_google_gtx(
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("解析 Google GTX 响应失败: {e}"))?;
+        .map_err(|e| request_error("解析 Google GTX 响应失败", e))?;
 
     let mut translated = String::new();
     let mut phonetic: Option<String> = None;
@@ -522,7 +480,7 @@ async fn translate_google_gtx(
 
     Ok(OnlineOutput {
         text: translated.trim().to_string(),
-        engine_label: "Google 极速翻译".into(),
+        engine_label: "Google 翻译".into(),
         phonetic,
         dict_entries,
     })
@@ -533,7 +491,7 @@ async fn translate_google_clients5(
     text: &str,
     target_code: &str,
 ) -> Result<OnlineOutput, String> {
-    let tl = map_google_target(target_code);
+    let tl = table::find(target_code).google;
     let url = format!(
         "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl={}&q={}",
         tl,
@@ -544,7 +502,7 @@ async fn translate_google_clients5(
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("Google clients5 连接失败: {e}"))?;
+        .map_err(|e| request_error("Google clients5 连接失败", e))?;
 
     if !resp.status().is_success() {
         return Err(format!("Google clients5 返回 {}", resp.status()));
@@ -553,7 +511,7 @@ async fn translate_google_clients5(
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("解析 Google clients5 响应失败: {e}"))?;
+        .map_err(|e| request_error("解析 Google clients5 响应失败", e))?;
 
     // Format can be [["translated", "en"]] or ["translated"]
     let translated = if let Some(arr) = json.as_array() {
@@ -578,7 +536,7 @@ async fn translate_google_clients5(
 
     Ok(OnlineOutput {
         text: translated.trim().to_string(),
-        engine_label: "Google 词典通道".into(),
+        engine_label: "Google 翻译".into(),
         phonetic: None,
         dict_entries: Vec::new(),
     })
@@ -606,10 +564,10 @@ async fn fetch_bing_web_session(client: &Client) -> Result<BingWebSession, Strin
         .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
         .send()
         .await
-        .map_err(|e| format!("连接必应翻译页失败: {e}"))?
+        .map_err(|e| request_error("连接必应翻译页失败", e))?
         .text()
         .await
-        .map_err(|e| format!("读取必应翻译页失败: {e}"))?;
+        .map_err(|e| request_error("读取必应翻译页失败", e))?;
 
     let ig = extract_between(&html, "IG:\"", "\"")
         .ok_or("未解析到必应 IG 参数")?
@@ -656,7 +614,7 @@ async fn translate_bing_cn_web(
     target_code: &str,
 ) -> Result<OnlineOutput, String> {
     let sess = fetch_bing_web_session(client).await?;
-    let to = map_bing_target(target_code);
+    let to = table::find(target_code).bing;
     let url = format!(
         "https://cn.bing.com/ttranslatev3?isVertical=1&&IG={}&IID={}.1",
         sess.ig, sess.iid
@@ -678,7 +636,7 @@ async fn translate_bing_cn_web(
         .form(&form)
         .send()
         .await
-        .map_err(|e| format!("必应翻译请求失败: {e}"))?;
+        .map_err(|e| request_error("必应翻译请求失败", e))?;
 
     if !resp.status().is_success() {
         *BING_SESSION_CACHE.lock() = None;
@@ -688,7 +646,7 @@ async fn translate_bing_cn_web(
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("解析必应翻译响应失败: {e}"))?;
+        .map_err(|e| request_error("解析必应翻译响应失败", e))?;
 
     let first_trans = json
         .get(0)
@@ -712,7 +670,7 @@ async fn translate_bing_cn_web(
 
     Ok(OnlineOutput {
         text: translated.trim().to_string(),
-        engine_label: "Bing 微软神经翻译".into(),
+        engine_label: "必应翻译".into(),
         phonetic,
         dict_entries: Vec::new(),
     })
@@ -725,7 +683,7 @@ async fn translate_bing_part(
     target_code: &str,
 ) -> Result<OnlineOutput, String> {
     if !cfg.bing_azure_key.trim().is_empty() {
-        let to = map_bing_target(target_code);
+        let to = table::find(target_code).bing;
         let body = serde_json::json!([{ "Text": text }]);
         let url = format!(
             "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to={to}"
@@ -742,7 +700,7 @@ async fn translate_bing_part(
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("Azure Translator 请求失败: {e}"))?;
+            .map_err(|e| request_error("Azure Translator 请求失败", e))?;
 
         if !resp.status().is_success() {
             return Err(format!("Azure Translator 返回状态码 {}", resp.status()));
@@ -750,7 +708,7 @@ async fn translate_bing_part(
         let json: Value = resp
             .json()
             .await
-            .map_err(|e| format!("解析 Azure 响应失败: {e}"))?;
+            .map_err(|e| request_error("解析 Azure 响应失败", e))?;
         let translated = json
             .get(0)
             .and_then(|v| v.get("translations"))
@@ -781,7 +739,13 @@ pub async fn translate_mymemory(
     detected_code: &str,
     target_code: &str,
 ) -> Result<OnlineOutput, String> {
-    let (src, dst) = map_mymemory_pair(detected_code, target_code);
+    let src = match detected_code {
+        "en" => "en",
+        "zh-Hant" => "zh-TW",
+        "zh-Hans" | "zh-Neutral" => "zh-CN",
+        _ => "Autodetect",
+    };
+    let dst = table::find(target_code).mymemory;
     if src == dst {
         return Err("MyMemory 源目标语种相同".into());
     }
@@ -796,14 +760,14 @@ pub async fn translate_mymemory(
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("MyMemory 请求失败: {e}"))?;
+        .map_err(|e| request_error("MyMemory 请求失败", e))?;
     if !resp.status().is_success() {
         return Err(format!("MyMemory 返回 {}", resp.status()));
     }
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("解析 MyMemory 响应失败: {e}"))?;
+        .map_err(|e| request_error("解析 MyMemory 响应失败", e))?;
     let translated = json
         .get("responseData")
         .and_then(|v| v.get("translatedText"))
@@ -814,7 +778,7 @@ pub async fn translate_mymemory(
     }
     Ok(OnlineOutput {
         text: translated.trim().to_string(),
-        engine_label: "MyMemory 公共翻译".into(),
+        engine_label: "MyMemory 翻译".into(),
         phonetic: None,
         dict_entries: Vec::new(),
     })
@@ -831,7 +795,7 @@ pub async fn translate_deepl(
         return Err("请先配置 DeepL / DeepLX 端点地址".into());
     }
 
-    let target_lang = map_deepl_target(target_code);
+    let target_lang = table::find(target_code).deepl;
     let is_official = endpoint.contains("deepl.com");
 
     if is_official {
@@ -851,7 +815,7 @@ pub async fn translate_deepl(
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("DeepL 请求失败: {e}"))?;
+            .map_err(|e| request_error("DeepL 请求失败", e))?;
 
         if !resp.status().is_success() {
             return Err(format!("DeepL 返回状态码 {}", resp.status()));
@@ -859,7 +823,7 @@ pub async fn translate_deepl(
         let json: Value = resp
             .json()
             .await
-            .map_err(|e| format!("解析 DeepL 响应失败: {e}"))?;
+            .map_err(|e| request_error("解析 DeepL 响应失败", e))?;
         let translated = json
             .get("translations")
             .and_then(|v| v.get(0))
@@ -868,7 +832,7 @@ pub async fn translate_deepl(
             .ok_or("DeepL 响应缺少译文")?;
         Ok(OnlineOutput {
             text: translated.trim().to_string(),
-            engine_label: "DeepL 精译".into(),
+            engine_label: "DeepL".into(),
             phonetic: None,
             dict_entries: Vec::new(),
         })
@@ -885,14 +849,14 @@ pub async fn translate_deepl(
         let resp = req
             .send()
             .await
-            .map_err(|e| format!("DeepLX 请求失败: {e}"))?;
+            .map_err(|e| request_error("DeepLX 请求失败", e))?;
         if !resp.status().is_success() {
             return Err(format!("DeepLX 返回状态码 {}", resp.status()));
         }
         let json: Value = resp
             .json()
             .await
-            .map_err(|e| format!("解析 DeepLX 响应失败: {e}"))?;
+            .map_err(|e| request_error("解析 DeepLX 响应失败", e))?;
         let translated = json
             .get("data")
             .and_then(|v| v.as_str())

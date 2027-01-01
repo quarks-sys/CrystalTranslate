@@ -1,4 +1,4 @@
-use crate::engines::llm::probe_ollama_status;
+use crate::engines::llm::ollama_models;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Stdio;
@@ -31,6 +31,8 @@ pub struct ResourceEnvInfo {
     pub ollama_installed: bool,
     pub ollama_running: bool,
     pub ollama_endpoint: String,
+    /// Names of the models that can be chosen
+    pub models: Vec<String>,
     pub config_path: String,
     pub script_path: String,
     pub resources: Vec<OptionalResourceItem>,
@@ -143,12 +145,13 @@ pub async fn get_resource_environment(data_dir: &Path, ollama_endpoint: &str) ->
     let ollama_bin = tokio::task::spawn_blocking(|| command_exists("ollama"))
         .await
         .unwrap_or(false);
-    let status = probe_ollama_status(ollama_endpoint).await;
+    let models = ollama_models(ollama_endpoint).await;
+    let running = models.is_some();
+    let models = models.unwrap_or_default();
 
     let has_model = |needle: &str| -> bool {
         let lower = needle.to_lowercase();
-        status
-            .models
+        models
             .iter()
             .any(|m| m.to_lowercase().contains(&lower))
     };
@@ -157,11 +160,11 @@ pub async fn get_resource_environment(data_dir: &Path, ollama_endpoint: &str) ->
         OptionalResourceItem {
             id: "ollama_runtime".into(),
             category: "runtime".into(),
-            name: "Ollama 本地模型运行引擎".into(),
+            name: "Ollama（运行模型的程序）".into(),
             size_label: "~750 MB".into(),
             vram_requirement: "CPU 或 NVIDIA/AMD GPU".into(),
-            description: "用于在本机离线运行 HY-MT1.5 / TranslateGemma / Qwen3 等前沿翻译模型；安装后自动作为本地服务常驻。".into(),
-            installed: ollama_bin || status.reachable,
+            description: "在本机运行翻译模型的程序，下面的模型都需要它。装好后会在后台运行。".into(),
+            installed: ollama_bin || running,
             requires_ollama: false,
             recommended_for_gpu: true,
             cli_command: "winget install -e --id Ollama.Ollama --accept-package-agreements --accept-source-agreements".into(),
@@ -172,7 +175,7 @@ pub async fn get_resource_environment(data_dir: &Path, ollama_endpoint: &str) ->
             name: "Tencent HY-MT1.5 1.8B (Q4_K_M)".into(),
             size_label: "~1.13 GB".into(),
             vram_requirement: ">= 2 GB 显存".into(),
-            description: "腾讯 2026 轻量专业翻译模型，自动配置专用 Modelfile 模板，RTX 显卡毫秒首字响应，极省资源。".into(),
+            description: "最小最快，专门做翻译，适合大多数电脑。".into(),
             installed: has_model("hy-mt1.5"),
             requires_ollama: true,
             recommended_for_gpu: true,
@@ -184,7 +187,7 @@ pub async fn get_resource_environment(data_dir: &Path, ollama_endpoint: &str) ->
             name: "Google TranslateGemma 4B".into(),
             size_label: "~3.3 GB".into(),
             vram_requirement: ">= 5 GB 显存".into(),
-            description: "Google Gemma 3 翻译微调模型，55 语种高精度语义还原，6GB 显存显卡（如 RTX 2060）黄金甜点。".into(),
+            description: "译文更准，支持 55 种语言，需要好一些的显卡。".into(),
             installed: has_model("translategemma"),
             requires_ollama: true,
             recommended_for_gpu: gpu_vram_gb >= 5.0 || gpu_vram_gb == 0.0,
@@ -196,7 +199,7 @@ pub async fn get_resource_environment(data_dir: &Path, ollama_endpoint: &str) ->
             name: "Alibaba Qwen3 4B".into(),
             size_label: "~2.6 GB".into(),
             vram_requirement: ">= 4 GB 显存".into(),
-            description: "通义千问新一代轻量模型，中文与台湾繁体语感极佳，支持学术/商务风格改写。".into(),
+            description: "中文表达自然，也能按学术、商务等风格翻译。".into(),
             installed: has_model("qwen3:4b"),
             requires_ollama: true,
             recommended_for_gpu: gpu_vram_gb >= 4.0 || gpu_vram_gb == 0.0,
@@ -209,9 +212,10 @@ pub async fn get_resource_environment(data_dir: &Path, ollama_endpoint: &str) ->
         gpu_name,
         gpu_vram_gb,
         winget_available,
-        ollama_installed: ollama_bin || status.reachable,
-        ollama_running: status.reachable,
-        ollama_endpoint: status.endpoint,
+        ollama_installed: ollama_bin || running,
+        ollama_running: running,
+        ollama_endpoint: ollama_endpoint.trim().to_string(),
+        models,
         config_path: data_dir.join("config.json").to_string_lossy().to_string(),
         script_path: locate_install_script(),
         resources,

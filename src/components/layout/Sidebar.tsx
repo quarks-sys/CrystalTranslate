@@ -7,6 +7,7 @@ import {
   MousePointerClick,
   SlidersHorizontal,
   Sparkles,
+  Stethoscope,
 } from "lucide-react";
 import { PortalTooltip } from "../ui/PortalTooltip";
 
@@ -16,7 +17,8 @@ export type NavPageId =
   | "glossary"
   | "trigger"
   | "engines"
-  | "general";
+  | "general"
+  | "diagnosis";
 
 interface NavItem {
   id: NavPageId;
@@ -36,6 +38,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: "workspace", label: "试译", icon: <Sparkles size={16} /> },
       { id: "history", label: "翻译历史", icon: <Clock size={16} /> },
       { id: "glossary", label: "术语库", icon: <BookMarked size={16} /> },
+      { id: "diagnosis", label: "按了没反应？", icon: <Stethoscope size={16} /> },
     ],
   },
   {
@@ -59,7 +62,7 @@ interface SidebarProps {
 
 /**
  * Collapsible sidebar, 214px <-> 64px.
- * All 6 primary items fit cleanly in one viewport (1280x840) with zero clipping.
+ * All 7 items fit cleanly in one viewport (1280x840) with zero clipping.
  */
 export const Sidebar: React.FC<SidebarProps> = ({
   activePage,
@@ -163,7 +166,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             content={
               globalEnabled
                 ? `选中文字，按 ${holdKeyLabel} 翻译`
-                : "全局划词监听已暂停"
+                : "已暂停"
             }
             side="right"
             fullWidth

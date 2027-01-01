@@ -31,24 +31,24 @@ interface EnginesSettingsPageProps {
 const ENGINE_OPTIONS: { value: EngineId; label: string; description: string }[] = [
   {
     value: "auto_hybrid",
-    label: "智能混合引擎（默认推荐 · 免 Key）",
-    description: "简繁走本地 OpenCC <1ms，中英走 Google 极速通道并自动容错切换 Bing",
+    label: "自动（推荐）",
+    description: "Google 和必应谁快用谁，不用填密钥；简繁互转不联网",
   },
-  { value: "google", label: "Google 极速翻译（免 Key）", description: "支持单词音标与词性多义释义" },
-  { value: "bing", label: "Bing / Azure 微软翻译", description: "支持免费通道或官方 Azure 200万字/月免费额度" },
-  { value: "deepl", label: "DeepL / DeepLX", description: "欧美语系自然度标杆，支持官方 Key 或自建 DeepLX" },
-  { value: "openai", label: "OpenAI 兼容大模型（SSE 流式）", description: "支持 DeepSeek / OpenAI / 通义千问 / 硅基流动 / OpenRouter" },
-  { value: "gemini", label: "Google Gemini 大模型（SSE 流式）", description: "Gemini 2.5 Flash 极速流式精译" },
-  { value: "ollama", label: "本地离线大模型（Ollama / llama.cpp）", description: "完全断网隐私运行 HY-MT1.5 / TranslateGemma / Qwen3" },
-  { value: "opencc", label: "纯离线 OpenCC（仅简繁互转）", description: "零联网消耗，专用于简体与台湾/香港繁体高速转换" },
+  { value: "google", label: "Google 翻译", description: "不用填密钥，查单词时有音标和词义" },
+  { value: "bing", label: "必应翻译", description: "不用填密钥，国内网络也能用" },
+  { value: "deepl", label: "DeepL", description: "译文自然，要自己申请密钥" },
+  { value: "openai", label: "AI 模型（DeepSeek、OpenAI 等）", description: "能指定风格，要自己申请密钥，通常按量收费" },
+  { value: "gemini", label: "Google Gemini", description: "AI 模型，要自己申请密钥" },
+  { value: "ollama", label: "本地模型", description: "文字不离开这台电脑，要先下载模型" },
+  { value: "opencc", label: "只转换简繁", description: "不联网，不能翻译外文" },
 ];
 
 const STYLE_OPTIONS: { value: TranslationStyle; label: string }[] = [
-  { value: "natural", label: "自然流畅（通用默认）" },
-  { value: "academic", label: "学术论文严谨风" },
-  { value: "business", label: "商务邮件得体风" },
-  { value: "technical", label: "代码与工程技术风" },
-  { value: "taiwan_idiomatic", label: "台湾地道惯用表达" },
+  { value: "natural", label: "自然（推荐）" },
+  { value: "academic", label: "学术" },
+  { value: "business", label: "商务" },
+  { value: "technical", label: "技术文档" },
+  { value: "taiwan_idiomatic", label: "台湾用语" },
 ];
 
 export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
@@ -78,65 +78,17 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
     setLoadingEnv(true);
     if (!isTauriRuntime()) {
       setResEnv({
-        osLabel: "Windows 11 Pro (x64)",
-        gpuName: "NVIDIA GeForce RTX 2060",
-        gpuVramGb: 6.0,
+        osLabel: "",
+        gpuName: "NVIDIA GeForce RTX 4060",
+        gpuVramGb: 8,
         wingetAvailable: true,
-        ollamaInstalled: false,
-        ollamaRunning: false,
+        ollamaInstalled: true,
+        ollamaRunning: true,
         ollamaEndpoint: config.engines.ollama.endpoint,
-        configPath: "%APPDATA%\\com.crystaltranslate.desktop\\config.json",
-        scriptPath: "scripts/install-resources.ps1",
-        resources: [
-          {
-            id: "ollama_runtime",
-            category: "runtime",
-            name: "Ollama 本地模型运行引擎",
-            sizeLabel: "~750 MB",
-            vramRequirement: "CPU 或 NVIDIA/AMD GPU",
-            description: "用于在本机离线运行 HY-MT1.5 / TranslateGemma / Qwen3 等翻译模型。",
-            installed: false,
-            requiresOllama: false,
-            recommendedForGpu: true,
-            cliCommand: "winget install -e --id Ollama.Ollama",
-          },
-          {
-            id: "hy-mt1.5-1.8b",
-            category: "model",
-            name: "Tencent HY-MT1.5 1.8B (Q4_K_M)",
-            sizeLabel: "~1.13 GB",
-            vramRequirement: ">= 2 GB 显存",
-            description: "腾讯 2026 轻量专业翻译模型，毫秒首字响应，极省资源。",
-            installed: false,
-            requiresOllama: true,
-            recommendedForGpu: true,
-            cliCommand: "powershell -ExecutionPolicy Bypass -File scripts/install-resources.ps1 -Resources hy-mt1.5-1.8b",
-          },
-          {
-            id: "translategemma:4b",
-            category: "model",
-            name: "Google TranslateGemma 4B",
-            sizeLabel: "~3.3 GB",
-            vramRequirement: ">= 5 GB 显存",
-            description: "Google Gemma 3 翻译微调模型，6GB 显存黄金甜点。",
-            installed: false,
-            requiresOllama: true,
-            recommendedForGpu: true,
-            cliCommand: "ollama pull translategemma:4b",
-          },
-          {
-            id: "qwen3:4b",
-            category: "model",
-            name: "Alibaba Qwen3 4B",
-            sizeLabel: "~2.6 GB",
-            vramRequirement: ">= 4 GB 显存",
-            description: "通义千问新一代轻量模型，中文与台湾繁体语感极佳。",
-            installed: false,
-            requiresOllama: true,
-            recommendedForGpu: true,
-            cliCommand: "ollama pull qwen3:4b",
-          },
-        ],
+        models: ["gemma4:e4b"],
+        configPath: "",
+        scriptPath: "",
+        resources: [],
       });
       setLoadingEnv(false);
       return;
@@ -146,7 +98,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
       const info = await getResourceEnv();
       setResEnv(info);
     } catch (e) {
-      onToast(`检测本机环境失败：${String(e)}`, "danger");
+      onToast(`没有检测成功：${String(e)}`, "danger");
     } finally {
       setLoadingEnv(false);
     }
@@ -180,14 +132,14 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
     if (!isTauriRuntime()) {
       setTimeout(() => {
         setTestingId(null);
-        onToast("预览模式：真实连通性检测需在桌面应用中运行", "accent");
+        onToast("这里只是预览，请在软件里测试", "accent");
       }, 300);
       return;
     }
     try {
       const res = await testEngineConnection(engineId);
       onToast(
-        res.ok ? `${res.message} (${res.latencyMs}ms)` : `检测未通过：${res.message}`,
+        res.ok ? `${res.message}（${(res.latencyMs / 1000).toFixed(1)} 秒）` : res.message,
         res.ok ? "success" : "danger"
       );
     } catch (e) {
@@ -199,14 +151,14 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
 
   const handleInstallResource = async (resourceId: string) => {
     if (!isTauriRuntime()) {
-      onToast("桌面端运行后可一键静默安装并实时查看下载进度", "accent");
+      onToast("这里只是预览，请在软件里安装", "accent");
       return;
     }
     setInstallingId(resourceId);
     setInstallLogs([`准备下载与安装 ${resourceId}...`]);
     try {
       await installResource(resourceId);
-      onToast(`资源 ${resourceId} 已安装完成`, "success");
+      onToast("已安装", "success");
       if (resourceId !== "ollama_runtime") {
         patchEngines({
           ollama: { ...config.engines.ollama, model: resourceId },
@@ -231,11 +183,16 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
         prompt = `请按仓库中的 AI_INSTALL_GUIDE.md 和 resources.manifest.json，帮我自动安装并配置 CrystalTranslate 可选资源：${targets.join(", ")}。运行：powershell -ExecutionPolicy Bypass -File scripts/install-resources.ps1 -Resources "${targets.join(",")}" -Json`;
         await navigator.clipboard.writeText(prompt);
       }
-      onToast("已复制「AI 代装提示词」，粘贴给任意 AI 助手即可全自动代装并配置", "success");
+      onToast("已复制，粘贴给 AI 助手就能代你安装", "success");
     } catch (e) {
       onToast(`复制提示词失败：${String(e)}`, "danger");
     }
   };
+
+  // Ollama lists "name:latest" for a model that is set as "name"
+  const wanted = config.engines.ollama.model;
+  const localModel =
+    resEnv?.models.find((m) => m === wanted || m === `${wanted}:latest`) ?? "";
 
   const toggleSelectResource = (id: string) => {
     setSelectedResources((prev) =>
@@ -265,7 +222,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
         </div>
 
         <div>
-          <SettingRow title="主力引擎">
+          <SettingRow title="用哪个翻译">
             <PortalSelect<EngineId>
               className="w-[320px]!"
               value={config.engines.primaryEngine}
@@ -273,20 +230,21 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
               options={ENGINE_OPTIONS}
             />
           </SettingRow>
+          {config.engines.primaryEngine === "google" && (
+            <SettingToggleRow
+              title="Google 连不上时改用必应"
+              checked={config.engines.enableFailover}
+              onChange={(enableFailover) => patchEngines({ enableFailover })}
+            />
+          )}
           <SettingToggleRow
-            title="主引擎连不上时自动换备用通道"
-            description="Google 不可用时改用 Bing"
-            checked={config.engines.enableFailover}
-            onChange={(enableFailover) => patchEngines({ enableFailover })}
-          />
-          <SettingToggleRow
-            title="两个引擎对照"
-            description="悬浮卡里同时显示两份译文"
+            title="同时显示两种译文"
+            description="只在悬浮卡和试译里生效，原地翻译只用上面那个"
             checked={config.engines.compareMode}
             onChange={(compareMode) => patchEngines({ compareMode })}
           />
           {config.engines.compareMode && (
-            <SettingRow title="对照引擎">
+            <SettingRow title="第二个用哪个">
               <PortalSelect<EngineId>
                 className="w-[320px]!"
                 value={config.engines.secondaryEngine}
@@ -332,8 +290,8 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
             onChange={setProviderTab}
             options={[
               { value: "resources", label: "本地模型" },
-              { value: "online", label: "DeepL / Azure" },
-              { value: "openai", label: "OpenAI 兼容" },
+              { value: "online", label: "DeepL / 必应密钥" },
+              { value: "openai", label: "AI 模型" },
               { value: "gemini", label: "Gemini" },
             ]}
           />
@@ -345,23 +303,23 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="type-section-title">离线翻译模型</span>
+                  <span className="type-section-title">本地模型</span>
                   {resEnv && (
                     <Tag>
                       {resEnv.gpuName}
-                      {resEnv.gpuVramGb > 0 ? ` · ${resEnv.gpuVramGb} GB VRAM` : ""}
+                      {resEnv.gpuVramGb > 0 ? ` · ${resEnv.gpuVramGb} GB 显存` : ""}
                     </Tag>
                   )}
                   <Tag tone={resEnv?.ollamaRunning ? "success" : "neutral"}>
                     {resEnv?.ollamaRunning
                       ? "Ollama 运行中"
                       : resEnv?.ollamaInstalled
-                      ? "Ollama 已装（未启动）"
-                      : "未安装 Ollama（可选）"}
+                      ? "Ollama 没有启动"
+                      : "没有安装 Ollama"}
                   </Tag>
                 </div>
                 <p className="type-caption">
-                  可以直接点「一键安装」，也可以勾选后复制提示词，让 AI 助手帮你装。
+                  翻译时文字不离开这台电脑。可以直接点「安装」，也可以勾选后复制提示词，让 AI 助手帮你装。
                 </p>
               </div>
 
@@ -380,7 +338,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                   icon={<Copy size={14} />}
                   onClick={() => void handleCopyAiPrompt()}
                 >
-                  复制 AI 代装提示词
+                  复制给 AI 助手的说明
                 </Button>
               </div>
             </div>
@@ -388,7 +346,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
             {/* Ollama Local Endpoint Config */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div className="space-y-2">
-                <label className="type-label block">Ollama / llama.cpp 地址</label>
+                <label className="type-label block">Ollama 地址</label>
                 <input
                   type="text"
                   value={config.engines.ollama.endpoint}
@@ -399,19 +357,30 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                 />
               </div>
               <div className="space-y-2">
-                <label className="type-label block">当前选用的本地模型名</label>
-                <input
-                  type="text"
-                  value={config.engines.ollama.model}
-                  onChange={(e) =>
-                    patchEngines({ ollama: { ...config.engines.ollama, model: e.target.value } })
-                  }
-                  placeholder="hy-mt1.5-1.8b / translategemma:4b"
-                  className="crystal-input font-mono"
-                />
+                <label className="type-label block">使用的模型</label>
+                {resEnv && resEnv.models.length > 0 ? (
+                  <PortalSelect
+                    value={localModel}
+                    placeholder="选择已安装的模型"
+                    onChange={(model) =>
+                      patchEngines({ ollama: { ...config.engines.ollama, model } })
+                    }
+                    options={resEnv.models.map((name) => ({ value: name, label: name }))}
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    value={config.engines.ollama.model}
+                    onChange={(e) =>
+                      patchEngines({ ollama: { ...config.engines.ollama, model: e.target.value } })
+                    }
+                    placeholder="hy-mt1.5-1.8b"
+                    className="crystal-input font-mono"
+                  />
+                )}
               </div>
               <div className="space-y-2">
-                <label className="type-label block">本地模型翻译风格</label>
+                <label className="type-label block">翻译风格</label>
                 <PortalSelect<TranslationStyle>
                   value={config.engines.ollama.style}
                   onChange={(style) =>
@@ -445,7 +414,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                           checked={checked}
                           onChange={() => toggleSelectResource(item.id)}
                           className="mt-1 accent-[var(--accent)] cursor-pointer"
-                          aria-label={`勾选 ${item.name} 加入 AI 代装列表`}
+                          aria-label={`勾选 ${item.name}`}
                         />
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
@@ -456,7 +425,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                               {item.sizeLabel} · {item.vramRequirement}
                             </span>
                             {item.recommendedForGpu && !item.installed && (
-                              <Tag>适配本机显卡</Tag>
+                              <Tag>适合这台电脑</Tag>
                             )}
                             {item.installed && (
                               <Tag tone="success">已安装</Tag>
@@ -476,10 +445,10 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                                 primaryEngine: "ollama",
                                 ollama: { ...config.engines.ollama, model: item.id },
                               });
-                              onToast(`已将主力引擎切换为本地模型 ${item.id}`, "success");
+                              onToast("以后用这个本地模型翻译", "success");
                             }}
                           >
-                            设为当前模型
+                            用它翻译
                           </Button>
                         )}
                         <Button
@@ -489,7 +458,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                           icon={<Download size={12} />}
                           onClick={() => void handleInstallResource(item.id)}
                         >
-                          {busy ? "安装中…" : item.installed ? "重新下载" : "一键安装"}
+                          {busy ? "安装中…" : item.installed ? "重新下载" : "安装"}
                         </Button>
                       </div>
                     </div>
@@ -534,7 +503,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <span className="type-section-title">DeepL / DeepLX 配置</span>
+                <span className="type-section-title">DeepL</span>
                 <Button
                   size="xs"
                   variant="secondary"
@@ -545,7 +514,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                 </Button>
               </div>
               <div className="space-y-1.5">
-                <label className="type-label block">API 端点（官方或自建 DeepLX URL）</label>
+                <label className="type-label block">地址（官方或自己搭建的 DeepLX）</label>
                 <input
                   type="text"
                   value={config.engines.deeplEndpoint}
@@ -554,7 +523,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="type-label block">DeepL API Key（自建免密 DeepLX 可留空）</label>
+                <label className="type-label block">密钥（自己搭建的可以不填）</label>
                 <input
                   type="password"
                   value={config.engines.deeplApiKey}
@@ -567,7 +536,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
 
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <span className="type-section-title">Bing / Azure Translator 配置</span>
+                <span className="type-section-title">必应（Azure）</span>
                 <Button
                   size="xs"
                   variant="secondary"
@@ -578,17 +547,17 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                 </Button>
               </div>
               <div className="space-y-1.5">
-                <label className="type-label block">Azure Translator Key（留空自动走免费 Edge 通道）</label>
+                <label className="type-label block">密钥（不填就用免费的）</label>
                 <input
                   type="password"
                   value={config.engines.bingAzureKey}
                   onChange={(e) => patchEngines({ bingAzureKey: e.target.value })}
-                  placeholder="可选：填写 Azure F0 免费 200 万字/月 Key"
+                  placeholder="可选"
                   className="crystal-input font-mono"
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="type-label block">Azure 区域（如 global / eastasia）</label>
+                <label className="type-label block">区域，例如 global 或 eastasia</label>
                 <input
                   type="text"
                   value={config.engines.bingAzureRegion}
@@ -603,7 +572,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
         {providerTab === "openai" && (
           <div className="space-y-3.5">
             <div className="flex items-center justify-between">
-              <span className="type-section-title">OpenAI 兼容接口（DeepSeek / OpenAI / 通义 / OpenRouter）</span>
+              <span className="type-section-title">AI 模型（DeepSeek、OpenAI、通义、OpenRouter 等）</span>
               <Button
                 size="xs"
                 variant="secondary"
@@ -615,7 +584,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div className="space-y-2">
-                <label className="type-label block">Base URL</label>
+                <label className="type-label block">地址</label>
                 <input
                   type="text"
                   value={config.engines.openai.baseUrl}
@@ -650,7 +619,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
               </div>
             </div>
             <div className="space-y-1">
-              <label className="type-label block">API Key（仅保存在本机，永不上传任何第三方服务器）</label>
+              <label className="type-label block">密钥（只存在这台电脑上，翻译时发给上面的地址）</label>
               <input
                 type="password"
                 value={config.engines.openai.apiKey}
@@ -662,7 +631,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
               />
             </div>
             <div className="space-y-1">
-              <label className="type-label block">自定义 System Prompt（留空使用内置专业翻译指令）</label>
+              <label className="type-label block">自己写翻译要求（可以不填）</label>
               <textarea
                 rows={2}
                 value={config.engines.openai.customPrompt}
@@ -671,7 +640,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                     openai: { ...config.engines.openai, customPrompt: e.target.value },
                   })
                 }
-                placeholder="可选：自定义翻译语气或格式约束..."
+                placeholder="例如：语气亲切一些，人名不翻译"
                 className="crystal-input resize-none"
               />
             </div>
@@ -681,7 +650,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
         {providerTab === "gemini" && (
           <div className="space-y-3.5">
             <div className="flex items-center justify-between">
-              <span className="type-section-title">Google Gemini API 配置</span>
+              <span className="type-section-title">Google Gemini</span>
               <Button
                 size="xs"
                 variant="secondary"
@@ -693,7 +662,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div className="space-y-2">
-                <label className="type-label block">Gemini API Key</label>
+                <label className="type-label block">密钥</label>
                 <input
                   type="password"
                   value={config.engines.gemini.apiKey}
