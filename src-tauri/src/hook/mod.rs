@@ -187,6 +187,34 @@ fn vk_matches_key(vk: u32, key_name: &str) -> bool {
     }
 }
 
+/// Whether Windows says the key is down right now. None for keys whose presses we may hold back
+/// from Windows, and for the side buttons of the mouse: there only our own record counts.
+#[cfg(windows)]
+fn is_physically_down(key_name: &str) -> Option<bool> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let vk = match key_name {
+        "alt" => VK_MENU,
+        "right_alt" => VK_RMENU,
+        "ctrl" => VK_CONTROL,
+        "right_ctrl" => VK_RCONTROL,
+        "shift" => VK_SHIFT,
+        "backquote" => VK_OEM_3,
+        "f2" => VK_F2,
+        _ => return None,
+    };
+    Some(unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0)
+}
+
+/// A key release never reaches the hook while a program with administrator rights is in front,
+/// the screen is locked or translation is paused. Without this check the key would count as held
+/// from then on, and every selection would be translated.
+fn still_held(held: &AtomicBool, physically_down: impl FnOnce() -> Option<bool>) -> bool {
+    if held.load(Ordering::SeqCst) && physically_down() == Some(false) {
+        held.store(false, Ordering::SeqCst);
+    }
+    held.load(Ordering::SeqCst)
+}
+
 /// Press an unassigned key and then release Alt. The caller must swallow the real Alt release:
 /// injected input is queued behind it, and Windows opens the menu bar on a lone Alt release.
 #[cfg(windows)]
@@ -462,16 +490,19 @@ unsafe extern "system" fn mouse_hook_proc(
         if let Some(lock) = SETTINGS.get() {
             let cfg = lock.read();
             if cfg.enabled {
-                let primary_down = PRIMARY_HELD.load(Ordering::SeqCst);
-                let secondary_down = SECONDARY_HELD.load(Ordering::SeqCst);
-                let any_held = primary_down || secondary_down;
-
                 match msg {
                     WM_LBUTTONDOWN => {
                         LEFT_DOWN_X.store(ms.pt.x, Ordering::SeqCst);
                         LEFT_DOWN_Y.store(ms.pt.y, Ordering::SeqCst);
+                        let primary_down =
+                            still_held(&PRIMARY_HELD, || is_physically_down(&cfg.hold_key));
+                        let secondary_down = still_held(&SECONDARY_HELD, || {
+                            is_physically_down(&cfg.secondary_hold_key)
+                        });
+                        let any_held = primary_down || secondary_down;
+                        // Also forgets an earlier drag whose end was missed
+                        DRAGGING.store(any_held, Ordering::SeqCst);
                         if any_held {
-                            DRAGGING.store(true, Ordering::SeqCst);
                             DRAG_WAS_SECONDARY
                                 .store(!primary_down && secondary_down, Ordering::SeqCst);
                             DRAG_START_X.store(ms.pt.x, Ordering::SeqCst);
@@ -508,7 +539,7 @@ unsafe extern "system" fn mouse_hook_proc(
                                 && (ms.pt.x - prev_x).abs() <= 10
                                 && (ms.pt.y - prev_y).abs() <= 10;
 
-                            if (is_drag || is_double_click) && (any_held || dist >= cfg.drag_min_distance_px) {
+                            if is_drag || is_double_click {
                                 let use_secondary = DRAG_WAS_SECONDARY.load(Ordering::SeqCst);
                                 let active_key = if use_secondary {
                                     cfg.secondary_hold_key.clone()
@@ -572,5 +603,21 @@ unsafe fn run_windows_hook_loop() {
     }
     if let Ok(h) = ms_hook {
         let _ = UnhookWindowsHookEx(h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missed_key_release_does_not_keep_the_trigger_held() {
+        let held = AtomicBool::new(true);
+        assert!(still_held(&held, || Some(true)), "really held");
+        assert!(!still_held(&held, || Some(false)), "release was missed");
+        assert!(!still_held(&held, || Some(true)), "stays off until the next key press");
+
+        let held = AtomicBool::new(true);
+        assert!(still_held(&held, || None), "Windows cannot tell, trust our record");
     }
 }
