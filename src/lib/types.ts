@@ -5,6 +5,10 @@ export interface AppearanceConfig {
   mode: AppearanceMode | "";
   darkMode: boolean;
   sidebarCollapsed: boolean;
+  /** Light around the border while a translation is awaited. */
+  waitingLight: boolean;
+  /** "colorful" or one color as "#rrggbb". */
+  waitingLightColor: string;
 }
 
 export type HoldTriggerKey =

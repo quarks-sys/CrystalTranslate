@@ -123,5 +123,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     mode: "system",
     darkMode: false,
     sidebarCollapsed: false,
+    waitingLight: true,
+    waitingLightColor: "colorful",
   },
 };

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   Copy,
@@ -7,6 +7,7 @@ import {
   Volume2,
 } from "lucide-react";
 import {
+  AppearanceConfig,
   EngineResult,
   StatsSummary,
   TargetLang,
@@ -22,8 +23,10 @@ import {
 import { Button } from "../components/ui/Button";
 import { Tag } from "../components/ui/Tag";
 import { SegmentedControl } from "../components/ui/SegmentedControl";
+import { WaitingLight } from "../components/ui/WaitingLight";
 
 interface WorkspacePageProps {
+  appearance: AppearanceConfig;
   stats: StatsSummary | null;
   prefillText: string;
   onConsumePrefill: () => void;
@@ -41,6 +44,7 @@ const SAMPLE_SNIPPETS = [
 type PlaygroundTarget = "auto" | TargetLang;
 
 export const WorkspacePage: React.FC<WorkspacePageProps> = ({
+  appearance,
   stats,
   prefillText,
   onConsumePrefill,
@@ -52,6 +56,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [loading, setLoading] = useState(false);
   const [response, setResponse] = useState<TranslationResponse | null>(null);
   const [streamMap, setStreamMap] = useState<Record<string, string>>({});
+  const latestRequest = useRef(0);
 
   useEffect(() => {
     if (prefillText.trim()) {
@@ -82,11 +87,13 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       onToast("请先输入或点选示例文本", "warning");
       return;
     }
+    const request = ++latestRequest.current;
     setLoading(true);
     setStreamMap({});
 
     if (!isTauriRuntime()) {
       setTimeout(() => {
+        if (request !== latestRequest.current) return;
         setResponse({
           requestId: "preview",
           sourceText: src,
@@ -128,12 +135,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         sourceApp: "试译",
         recordHistory: true,
       });
-      setResponse(res);
       onRefreshStats();
+      if (request === latestRequest.current) setResponse(res);
     } catch (e) {
-      onToast(`翻译失败：${String(e)}`, "danger");
+      if (request === latestRequest.current) onToast(`翻译失败：${String(e)}`, "danger");
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
   };
 
@@ -266,13 +273,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
           {/* Output Pane */}
           <div
-            className="p-4 flex flex-col justify-between gap-3"
+            className="relative p-4 flex flex-col justify-between gap-3"
             style={{
               minHeight: 192,
               borderRadius: "var(--r-input)",
               background: "color-mix(in srgb, var(--text) 3%, transparent)",
             }}
           >
+            <WaitingLight active={loading} radius="var(--r-input)" appearance={appearance} />
             {loading && Object.keys(streamMap).length > 0 ? (
               <div className="space-y-2.5">
                 {Object.entries(streamMap).map(([key, txt]) => (

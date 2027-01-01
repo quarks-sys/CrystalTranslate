@@ -3,6 +3,7 @@ import { AppConfig } from "../../lib/types";
 import { canTapHoldKey, formatHoldKeyLabel } from "../../lib/defaults";
 import { onPractice, setPracticeActive } from "../../lib/tauriApi";
 import { Button } from "../ui/Button";
+import { WaitingLight } from "../ui/WaitingLight";
 
 const SENTENCE = "今天天气很好，我们一起去公园散步吧。";
 
@@ -63,18 +64,25 @@ export const PracticeBox: React.FC<PracticeBoxProps> = ({ config, onLearned, onC
       </div>
 
       {/* Uncontrolled, so Ctrl+Z works here exactly as it does in other programs */}
-      <textarea
-        ref={textRef}
-        defaultValue={SENTENCE}
-        rows={2}
-        spellCheck={false}
-        aria-label="练习句子"
-        disabled={!enabled || !step}
-        onFocus={() => void setPracticeActive(true).catch(() => {})}
-        onBlur={() => void setPracticeActive(false).catch(() => {})}
-        className="crystal-input selectable-text resize-none disabled:opacity-45"
-        style={{ padding: 16, fontSize: 16, lineHeight: 1.6 }}
-      />
+      <div className="relative">
+        <textarea
+          ref={textRef}
+          defaultValue={SENTENCE}
+          rows={2}
+          spellCheck={false}
+          aria-label="练习句子"
+          disabled={!enabled || !step}
+          onFocus={() => void setPracticeActive(true).catch(() => {})}
+          onBlur={() => void setPracticeActive(false).catch(() => {})}
+          className="block crystal-input selectable-text resize-none disabled:opacity-45"
+          style={{ padding: 16, fontSize: 16, lineHeight: 1.6 }}
+        />
+        <WaitingLight
+          active={status.stage === "working"}
+          radius="var(--r-input)"
+          appearance={config.appearance}
+        />
+      </div>
 
       <div className="flex items-center justify-between gap-4 min-h-8">
         <p className="type-caption" role="status">
