@@ -58,7 +58,7 @@ interface SidebarProps {
 }
 
 /**
- * Crystal UI Spec 4.2 · 214px <-> 64px Collapsible Sidebar
+ * Collapsible sidebar, 214px <-> 64px.
  * All 6 primary items fit cleanly in one viewport (1280x840) with zero clipping.
  */
 export const Sidebar: React.FC<SidebarProps> = ({

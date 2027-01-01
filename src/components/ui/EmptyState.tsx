@@ -8,7 +8,7 @@ interface EmptyStateProps {
 }
 
 /**
- * Crystal UI Spec 7.1 · Unified 4-Element EmptyState
+ * Empty state: icon, title, description and optional actions.
  */
 export const EmptyState: React.FC<EmptyStateProps> = ({
   icon,

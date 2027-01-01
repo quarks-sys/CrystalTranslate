@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* ==========================================================================
-   Crystal UI Spec (v1.0) · Core Design Tokens
+   Design tokens: colors, radii, type and shared surfaces
    ========================================================================== */
 
 :root {
@@ -108,7 +108,7 @@ body[data-window="popup"] #root {
   user-select: text;
 }
 
-/* Crystal UI Spec 6.1 · Chinese 4-Tier Typography Ladder (Zero font-black 900) */
+/* Type scale */
 .type-page-title {
   font-size: 18px;
   font-weight: 600;
@@ -264,7 +264,7 @@ body[data-window="popup"] #root {
   box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
-/* Restrained 5px hover-reveal desktop scrollbar (Crystal UI Spec 4.2) */
+/* 5px scrollbar, shown on hover */
 .crystal-scroll {
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;

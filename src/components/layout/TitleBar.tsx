@@ -21,7 +21,7 @@ interface TitleBarProps {
 }
 
 /**
- * Crystal UI Spec 4.1 · 40px Frameless Integrated TitleBar
+ * Title bar for the frameless window, 40px high.
  */
 export const TitleBar: React.FC<TitleBarProps> = ({
   advanced,

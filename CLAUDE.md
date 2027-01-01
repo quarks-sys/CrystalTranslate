@@ -41,16 +41,25 @@ This guide defines the architecture, non-negotiable engineering invariants, UI d
    - Reuse HTTP clients; do not build one per request. Pause a channel after HTTP 429 instead of retrying it.
    - Keep native Windows WinINet registry proxy detection (`ProxyEnable` + `ProxyServer`) intact.
 
-## 3. Crystal UI Spec Visual Rules (Mandatory)
-Every UI change MUST pass `node scripts/spec-audit.mjs` and adhere to:
-- **Zero `font-black` (`900`)**: Chinese desktop typography uses only weights `400 / 500 / 600 / 700` with `tabular-nums` for KPIs.
-- **Zero colored system Emoji in UI code**: Use `lucide-react` fine-line icons exclusively.
-- **Zero native `<select>` elements**: Always use `PortalSelect` (`createPortal(..., document.body)` + `fixed z-[9999]`) so dropdowns never clip inside cards.
-- **Zero hardcoded light background/dark text classes on `index.html` `<body>`**: All colors derive from root CSS variables (`--bg`, `--text`, `--accent`, `--accent-fill`, `--accent-btn-text`, `--accent-text`) in `src/styles/tokens.css`. Appearance is only light, dark or system (`src/lib/appearance.ts`).
-- **Flat surfaces**: thin borders from `tokens.css`, no glass and no decorative shadows. Color only carries meaning.
-- **Radius linkage**: Use `var(--r-card)`, `var(--r-btn)`, `var(--r-input)`, `var(--r-pill)` instead of hardcoding `rounded-full` on buttons/cards.
-- **Beginner first**: the home page holds six items; everything else is under 高级设置. Each setting is editable in exactly one place. Write for people who are new to computers.
-- **Destructive actions** (reset, clear history) need a second click; reset backs up the old settings first.
+## 3. UI Rules
+The look is settled: calm, flat, readable. Keep it, and do not restyle existing screens unless asked. Within these rules, use your own judgment. The user's decisions behind them are in `docs/本地需求记录.md` (「界面风格」 and 「新手首页」); values live in `src/styles/tokens.css`.
+
+**Look**
+- White or dark surfaces with thin borders. No glass, no decorative gradients or shadows. Color only carries meaning (switches, primary button, status).
+- Already in place, keep but do not spread: the accent gradient (`--accent-fill`), the faint light-mode sidebar tint, and the small shadows on popovers, switches and selected segments.
+- Take colors and radii from the variables in `tokens.css`, never hardcoded. Appearance is only light, dark or system (`src/lib/appearance.ts`); check both light and dark.
+- Text is at least 12px, weight 400 to 700, with contrast of at least 4.5:1 for small helper text.
+- Icons come from `lucide-react`, no emoji. Setting rows have no icon, and their controls align right.
+- Dropdowns use `PortalSelect`, so cards never clip them.
+
+**Use**
+- Write for people who are new to computers: plain words, no implementation details.
+- The home page holds six items; everything else is under 高级设置. Each setting is editable in exactly one place.
+- At most one primary button per page.
+- Reset and clear history need a second click within 4 seconds; reset backs up the old settings first.
+- No button may be pushed out of view at the smallest window (960×680) or the narrowest popup (340px).
+
+`node scripts/spec-audit.mjs` checks only weight 900, emoji, native `<select>` and classes on `<body>`. Passing it does not prove the rest.
 
 ## 4. Build, Audit & Test Commands
 Run these before opening or merging any PR:
@@ -58,7 +67,7 @@ Run these before opening or merging any PR:
 # Frontend type-check & production build (use npm.cmd on Windows PowerShell)
 npm run build
 
-# Crystal UI Spec static compliance gate (must exit 0)
+# Static UI check (must exit 0)
 node scripts/spec-audit.mjs
 
 # Rust unit tests (fast offline suite)

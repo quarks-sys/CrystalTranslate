@@ -15,8 +15,7 @@ interface SegmentedControlProps<T extends string = string> {
 }
 
 /**
- * Crystal UI Spec 6.2 · Segmented Control
- * Soft recessed trough + floating monochrome card thumb + subtle shadow.
+ * Segmented control: soft recessed trough + floating monochrome card thumb + subtle shadow.
  */
 export function SegmentedControl<T extends string = string>({
   value,

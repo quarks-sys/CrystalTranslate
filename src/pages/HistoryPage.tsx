@@ -182,7 +182,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
         />
       </div>
 
-      {/* Hairline Borderless List (Crystal UI Spec 6.2) */}
+      {/* Rows separated by hairlines */}
       <div className="crystal-surface overflow-hidden">
         {loading ? (
           <div className="p-6 space-y-3 animate-shimmer-pulse">

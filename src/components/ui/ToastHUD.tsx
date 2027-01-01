@@ -12,7 +12,7 @@ interface ToastHUDProps {
 }
 
 /**
- * Crystal UI Spec 7.2 · Theme-adaptive Light Glass HUD Capsule
+ * Toasts at the bottom right, on the solid popover surface.
  */
 export const ToastHUD: React.FC<ToastHUDProps> = ({ toasts }) => {
   if (toasts.length === 0) return null;

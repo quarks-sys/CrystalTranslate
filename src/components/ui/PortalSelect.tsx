@@ -19,9 +19,8 @@ interface PortalSelectProps<T extends string = string> {
 }
 
 /**
- * Crystal UI Spec 6.2 · Portal Layering Iron Law
- * Always renders dropdown panel in document.body with fixed positioning,
- * z-[9999], high-readability frosted glass, and automatic viewport edge flipping.
+ * Dropdown whose panel renders in document.body with fixed positioning and z-[9999],
+ * so cards never clip it. It flips up when there is too little room below.
  */
 export function PortalSelect<T extends string = string>({
   value,
