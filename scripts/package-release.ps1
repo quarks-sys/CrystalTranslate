@@ -23,7 +23,7 @@ $releaseDir = Join-Path $root "release"
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
 
 # Copy NSIS installer
-$nsisFiles = Get-ChildItem (Join-Path $root "src-tauri\target\release\bundle\nsis\*.exe") -ErrorAction SilentlyContinue
+$nsisFiles = Get-ChildItem (Join-Path $root "src-tauri\target\release\bundle\nsis\*_${version}_*.exe") -ErrorAction SilentlyContinue
 foreach ($f in $nsisFiles) {
     Copy-Item $f.FullName -Destination $releaseDir -Force
 }

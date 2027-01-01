@@ -1,6 +1,6 @@
 [package]
 name = "crystal-translate"
-version = "1.0.0"
+version = "1.1.0"
 description = "CrystalTranslate (晶译) - Global hold-key mouse selection translator"
 authors = ["CrystalTranslate Contributors"]
 license = "MIT"

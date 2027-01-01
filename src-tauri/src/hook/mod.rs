@@ -2,7 +2,7 @@ pub mod keys;
 
 use crate::config::TriggerConfig;
 use keys::{is_modifier_vk, parse_combo, supports_tap, KeyCombo, TapTracker};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use tokio::sync::mpsc::UnboundedSender;
@@ -88,7 +88,7 @@ static LAST_LEFT_UP_MS: AtomicU64 = AtomicU64::new(0);
 static LEFT_DOWN_X: AtomicI32 = AtomicI32::new(0);
 static LEFT_DOWN_Y: AtomicI32 = AtomicI32::new(0);
 static INPUT_COUNT: AtomicU64 = AtomicU64::new(0);
-static TAP: Mutex<TapTracker> = Mutex::new(TapTracker::new());
+static TAP: TapTracker = TapTracker::new();
 
 /// Counts real key presses and mouse clicks. If it changes while a translation is running,
 /// the selection may be gone and pasting would land in the wrong place.
@@ -139,7 +139,7 @@ pub fn is_undo_armed() -> bool {
 pub fn update_hook_settings(cfg: &TriggerConfig) {
     let settings = SETTINGS.get_or_init(|| RwLock::new(HookSettings::from(cfg)));
     *settings.write() = HookSettings::from(cfg);
-    TAP.lock().reset();
+    TAP.reset();
     if !cfg.enabled {
         PRIMARY_HELD.store(false, Ordering::SeqCst);
         SECONDARY_HELD.store(false, Ordering::SeqCst);
@@ -324,17 +324,17 @@ unsafe extern "system" fn keyboard_hook_proc(
                         && vk_matches_key(kb.vkCode, &cfg.secondary_hold_key);
 
                     if !match_primary && is_down {
-                        TAP.lock().other_key_down(kb.vkCode, mods);
+                        TAP.other_key_down(kb.vkCode, mods);
                     }
 
                     if match_primary {
                         let was_held = PRIMARY_HELD.swap(is_down, Ordering::SeqCst);
                         if is_down && !was_held {
-                            TAP.lock().trigger_down(now_ms(), mods);
+                            TAP.trigger_down(now_ms(), mods);
                         }
                         if is_up {
                             let is_alt = cfg.hold_key == "alt" || cfg.hold_key == "right_alt";
-                            if TAP.lock().trigger_up(now_ms()) && cfg.tap_translate {
+                            if TAP.trigger_up(now_ms()) && cfg.tap_translate {
                                 let mut pt = windows::Win32::Foundation::POINT::default();
                                 let _ = GetCursorPos(&mut pt);
                                 if let Some(tx) = SENDER.get() {
@@ -446,7 +446,7 @@ unsafe extern "system" fn mouse_hook_proc(
             INPUT_COUNT.fetch_add(1, Ordering::SeqCst);
         }
         if msg != WM_MOUSEMOVE {
-            TAP.lock().mouse_activity();
+            TAP.mouse_activity();
         }
 
         // Notify popup dismiss logic on any outside mouse button press
@@ -486,7 +486,7 @@ unsafe extern "system" fn mouse_hook_proc(
                             .saturating_sub(LAST_LEFT_UP_MS.swap(now_ms(), Ordering::SeqCst))
                             <= 480;
                         let selected = moved >= cfg.drag_min_distance_px || double;
-                        TAP.lock().left_click_finished(selected);
+                        TAP.left_click_finished(selected);
                         if selected {
                             if let Some(tx) = SENDER.get() {
                                 let _ = tx.send(HookEvent::SelectionLikely);

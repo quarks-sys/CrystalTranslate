@@ -1,5 +1,7 @@
 //! Pure key logic used by the low-level hook: shortcut parsing and tap-to-translate detection.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+
 pub const MOD_CTRL: u8 = 1;
 pub const MOD_ALT: u8 = 2;
 pub const MOD_SHIFT: u8 = 4;
@@ -65,54 +67,57 @@ pub fn supports_tap(hold_key: &str) -> bool {
 
 /// Remembers whether text was probably just selected, and whether the trigger key
 /// was tapped alone. Without a recent selection a tap keeps its normal meaning.
-#[derive(Debug, Default)]
+/// Uses atomics because the low-level hook callbacks must never wait for a lock.
+#[derive(Debug)]
 pub struct TapTracker {
-    selection_likely: bool,
-    down_at: Option<u64>,
+    selection_likely: AtomicBool,
+    /// Time of the key press plus one; 0 means that no tap is in progress
+    down_at: AtomicU64,
 }
 
 impl TapTracker {
     pub const fn new() -> Self {
-        Self { selection_likely: false, down_at: None }
+        Self { selection_likely: AtomicBool::new(false), down_at: AtomicU64::new(0) }
     }
 
-    pub fn trigger_down(&mut self, now_ms: u64, mods_before: u8) {
-        self.down_at = (mods_before == 0).then_some(now_ms);
+    pub fn trigger_down(&self, now_ms: u64, mods_before: u8) {
+        self.down_at.store(if mods_before == 0 { now_ms + 1 } else { 0 }, SeqCst);
     }
 
     /// Returns true when this release completes a translate tap.
-    pub fn trigger_up(&mut self, now_ms: u64) -> bool {
-        let down_at = self.down_at.take();
-        self.selection_likely
-            && down_at.is_some_and(|t| now_ms.saturating_sub(t) <= TAP_MAX_MS)
+    pub fn trigger_up(&self, now_ms: u64) -> bool {
+        let down_at = self.down_at.swap(0, SeqCst);
+        self.selection_likely.load(SeqCst)
+            && down_at != 0
+            && (now_ms + 1).saturating_sub(down_at) <= TAP_MAX_MS
     }
 
-    pub fn other_key_down(&mut self, vk: u32, mods: u8) {
-        self.down_at = None;
+    pub fn other_key_down(&self, vk: u32, mods: u8) {
+        self.down_at.store(0, SeqCst);
         if is_modifier_vk(vk) {
             return;
         }
         let navigation = (0x21..=0x28).contains(&vk); // PageUp..Down, End, Home, arrows
         if mods & MOD_SHIFT != 0 && navigation || mods == MOD_CTRL && vk == 0x41 {
-            self.selection_likely = true;
+            self.selection_likely.store(true, SeqCst);
         } else if mods == MOD_CTRL && vk == 0x43 || mods & (MOD_ALT | MOD_WIN) != 0 {
             // Copying or a system shortcut leaves the selection alone
         } else {
-            self.selection_likely = false;
+            self.selection_likely.store(false, SeqCst);
         }
     }
 
-    pub fn mouse_activity(&mut self) {
-        self.down_at = None;
+    pub fn mouse_activity(&self) {
+        self.down_at.store(0, SeqCst);
     }
 
-    pub fn left_click_finished(&mut self, selected: bool) {
-        self.down_at = None;
-        self.selection_likely = selected;
+    pub fn left_click_finished(&self, selected: bool) {
+        self.down_at.store(0, SeqCst);
+        self.selection_likely.store(selected, SeqCst);
     }
 
-    pub fn reset(&mut self) {
-        *self = Self::new();
+    pub fn reset(&self) {
+        self.left_click_finished(false);
     }
 }
 
@@ -140,14 +145,14 @@ mod tests {
     }
 
     fn selected() -> TapTracker {
-        let mut t = TapTracker::new();
+        let t = TapTracker::new();
         t.left_click_finished(true);
         t
     }
 
     #[test]
     fn tap_after_selection_translates_and_can_repeat() {
-        let mut t = selected();
+        let t = selected();
         for start in [100, 1000] {
             t.trigger_down(start, 0);
             assert!(t.trigger_up(start + 120));
@@ -156,10 +161,10 @@ mod tests {
 
     #[test]
     fn tap_without_selection_is_left_alone() {
-        let mut t = TapTracker::new();
+        let t = TapTracker::new();
         t.trigger_down(0, 0);
         assert!(!t.trigger_up(50));
-        let mut t = selected();
+        let t = selected();
         t.left_click_finished(false);
         t.trigger_down(0, 0);
         assert!(!t.trigger_up(50));
@@ -167,7 +172,7 @@ mod tests {
 
     #[test]
     fn alt_tab_long_hold_and_combos_do_not_translate() {
-        let mut t = selected();
+        let t = selected();
         t.trigger_down(0, 0);
         t.other_key_down(0x09, MOD_ALT);
         assert!(!t.trigger_up(50));
@@ -182,7 +187,7 @@ mod tests {
 
     #[test]
     fn typing_clears_but_copy_keeps_selection() {
-        let mut t = selected();
+        let t = selected();
         t.other_key_down(0x43, MOD_CTRL);
         t.trigger_down(0, 0);
         assert!(t.trigger_up(50));
@@ -193,7 +198,7 @@ mod tests {
 
     #[test]
     fn keyboard_selection_counts() {
-        let mut t = TapTracker::new();
+        let t = TapTracker::new();
         t.other_key_down(0x27, MOD_SHIFT);
         t.trigger_down(0, 0);
         assert!(t.trigger_up(50));
