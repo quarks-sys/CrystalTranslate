@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::WebviewWindow;
+use tauri::{Manager, WebviewWindow};
 
 static POPUP_PINNED: AtomicBool = AtomicBool::new(false);
 static POPUP_VISIBLE: AtomicBool = AtomicBool::new(false);
@@ -254,6 +254,7 @@ pub fn hide_popup(window: &WebviewWindow) {
     }
 
     let _ = window.hide();
+    crate::window::manager::release_popup_later(window.app_handle());
 }
 
 pub fn is_point_inside_popup(window: &WebviewWindow, x: i32, y: i32) -> bool {

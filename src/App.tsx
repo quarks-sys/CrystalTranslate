@@ -9,6 +9,7 @@ import {
   onConfigUpdated,
   onMainPrefillText,
   onToggleStateChanged,
+  pageReady,
   saveConfig,
   setGlobalEnabled,
 } from "./lib/tauriApi";
@@ -83,10 +84,15 @@ export const App: React.FC = () => {
         enabled ? "success" : "warning"
       );
     });
-    const u3 = onMainPrefillText((text) => {
+    const openWithText = (text: string) => {
       setPrefillText(text);
       setActivePage("workspace");
-    });
+    };
+    const u3 = onMainPrefillText(openWithText);
+    void u3
+      .then(() => pageReady<string>())
+      .then((text) => text && openWithText(text))
+      .catch(() => {});
 
     return () => {
       u1.then((u) => u()).catch(() => {});
@@ -115,7 +121,7 @@ export const App: React.FC = () => {
     }
   }, [loaded, dark, config, updateConfig]);
 
-  // Ctrl+B sidebar collapse shortcut (Crystal UI Spec 4.2)
+  // Ctrl+B sidebar collapse shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {

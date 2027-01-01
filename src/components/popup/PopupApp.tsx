@@ -32,6 +32,7 @@ import {
   onConfigUpdated,
   onPopupTrigger,
   onReplaceUndone,
+  pageReady,
   onStreamChunk,
   openMainWithText,
   replaceSelectionWithText,
@@ -217,7 +218,7 @@ export const PopupApp: React.FC = () => {
     void getConfig().then(setConfig).catch(() => {});
 
     const u1 = onConfigUpdated(setConfig);
-    const u2 = onPopupTrigger((payload: PopupPayload) => {
+    const showText = (payload: PopupPayload) => {
       setSourceText(payload.sourceText);
       setDetectedLabel(payload.detectedLabel);
       setSourceApp(payload.sourceApp || "");
@@ -226,7 +227,12 @@ export const PopupApp: React.FC = () => {
       setCopiedIdx(null);
       setSettingsOpen(false);
       void executeTranslate(payload.sourceText, mode, payload.sourceApp || "");
-    });
+    };
+    const u2 = onPopupTrigger(showText);
+    void u2
+      .then(() => pageReady<PopupPayload>())
+      .then((payload) => payload && showText(payload))
+      .catch(() => {});
     const u3 = onStreamChunk((chunk) => {
       const key = `${chunk.engineId}::${chunk.targetLang}`;
       setStreamMap((prev) => ({ ...prev, [key]: chunk.fullText }));

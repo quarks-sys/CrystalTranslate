@@ -22,6 +22,7 @@ use crate::resources::{
     build_ai_install_prompt, get_resource_environment, install_optional_resource, ResourceEnvInfo,
 };
 use crate::storage::{GlossaryItem, HistoryRecord, StatsSummary, Storage};
+use crate::window::manager::{open_main_in_background, open_popup, page_ready};
 use crate::window::popup::{
     apply_win11_window_polish, hide_popup, is_point_inside_popup, is_popup_pinned,
     is_popup_visible, popup_outside_click_ready, resize_popup_preserve_anchor,
@@ -128,7 +129,7 @@ fn sync_tray_visuals(state: &AppState, enabled: bool) {
 }
 
 /// A closed window looks like a closed program, so say once that it keeps running
-fn show_tray_hint_once(app: &AppHandle) {
+pub(crate) fn show_tray_hint_once(app: &AppHandle) {
     let state = app.state::<AppState>();
     let updated = {
         let mut guard = state.config.write();
@@ -212,7 +213,7 @@ async fn trigger_capture_and_popup(
 
     *state.last_source_hwnd.write() = cap.source_hwnd;
     let (cx, cy) = cursor_override.unwrap_or_else(current_cursor_pos);
-    present_popup_with_text(app, cap.text, Some(cap.source_app), target_override, cx, cy);
+    present_popup_with_text(app, cap.text, Some(cap.source_app), target_override, cx, cy).await;
     true
 }
 
@@ -229,7 +230,7 @@ fn current_cursor_pos() -> (i32, i32) {
     (480, 320)
 }
 
-fn present_popup_with_text(
+async fn present_popup_with_text(
     app: &AppHandle,
     text: String,
     source_app: Option<String>,
@@ -254,10 +255,11 @@ fn present_popup_with_text(
         cursor_y: cy,
     };
 
-    if let Some(popup) = app.get_webview_window("popup") {
-        let _ = popup.emit("crystal://popup-trigger", &payload);
-        show_popup_near_cursor(&popup, cx, cy, cfg.general.popup_width.clamp(340, 560), 230);
-    }
+    let payload = serde_json::to_value(&payload).unwrap_or_default();
+    open_popup(app, payload, |popup| {
+        show_popup_near_cursor(popup, cx, cy, cfg.general.popup_width.clamp(340, 560), 230);
+    })
+    .await;
 }
 
 #[tauri::command]
@@ -621,16 +623,11 @@ fn open_main_with_text(app: AppHandle, text: String) {
     if let Some(popup) = app.get_webview_window("popup") {
         hide_popup(&popup);
     }
-    if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.unminimize();
-        let _ = main_win.show();
-        let _ = main_win.set_focus();
-        let _ = main_win.emit("crystal://main-prefill", text);
-    }
+    open_main_in_background(&app, Some(text));
 }
 
 #[tauri::command]
-fn show_demo_popup(app: AppHandle, text: String) {
+async fn show_demo_popup(app: AppHandle, text: String) {
     let (cx, cy) = current_cursor_pos();
     present_popup_with_text(
         &app,
@@ -639,7 +636,8 @@ fn show_demo_popup(app: AppHandle, text: String) {
         None,
         cx,
         cy,
-    );
+    )
+    .await;
 }
 
 #[tauri::command]
@@ -662,11 +660,7 @@ pub fn run() {
         .device_event_filter(tauri::DeviceEventFilter::Always)
         // 1. Single instance MUST be first
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(main_win) = app.get_webview_window("main") {
-                let _ = main_win.unminimize();
-                let _ = main_win.show();
-                let _ = main_win.set_focus();
-            }
+            open_main_in_background(app, None);
         }))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -687,41 +681,6 @@ pub fn run() {
             for problem in [config_problem, storage_problem].into_iter().flatten() {
                 eprintln!("[startup] {problem}");
                 let _ = app.notification().builder().title("晶译").body(problem).show();
-            }
-
-            // Apply Windows 11 native rounded corners & non-focus-stealing style
-            if let Some(main_win) = app.get_webview_window("main") {
-                apply_win11_window_polish(&main_win, initial_cfg.appearance.dark_mode, false);
-                let args: Vec<String> = std::env::args().collect();
-                if initial_cfg.general.start_minimized_to_tray
-                    || args.iter().any(|a| a == "--minimized")
-                {
-                    let _ = main_win.hide();
-                }
-
-                let app_handle_close = app.handle().clone();
-                let win_clone = main_win.clone();
-                main_win.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        let st = app_handle_close.state::<AppState>();
-                        if st.config.read().general.close_to_tray {
-                            let _ = win_clone.hide();
-                            api.prevent_close();
-                            show_tray_hint_once(&app_handle_close);
-                        }
-                    }
-                });
-            }
-
-            if let Some(popup_win) = app.get_webview_window("popup") {
-                apply_win11_window_polish(&popup_win, initial_cfg.appearance.dark_mode, true);
-                let popup_clone = popup_win.clone();
-                popup_win.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        hide_popup(&popup_clone);
-                        api.prevent_close();
-                    }
-                });
             }
 
             // Build native System Tray
@@ -782,20 +741,12 @@ pub fn run() {
                     } = event
                     {
                         let app = tray.app_handle();
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        open_main_in_background(app, None);
                     }
                 })
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        open_main_in_background(app, None);
                     }
                     "toggle_enabled" => {
                         let st = app.state::<AppState>();
@@ -825,15 +776,11 @@ pub fn run() {
                         let _ = app.emit("crystal://config-updated", &updated);
                     }
                     "demo_popup" => {
-                        let (cx, cy) = current_cursor_pos();
-                        present_popup_with_text(
-                            app,
-                            "按住快捷键并选取文字，即刻享受丝滑液态玻璃划词翻译。".into(),
-                            Some("CrystalTranslate 演示".into()),
-                            None,
-                            cx,
-                            cy,
-                        );
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let text = "选中网页上的文字，按一下快捷键就能看到译文。".to_string();
+                            show_demo_popup(app, text).await;
+                        });
                     }
                     "quit" => {
                         app.exit(0);
@@ -851,6 +798,13 @@ pub fn run() {
                 last_source_hwnd: RwLock::new(0),
                 last_replace: RwLock::new(None),
             });
+
+            // Nothing is loaded when the app starts in the tray
+            let in_tray = initial_cfg.general.start_minimized_to_tray
+                || std::env::args().any(|a| a == "--minimized");
+            if !in_tray {
+                open_main_in_background(app.handle(), None);
+            }
 
             watch_config_file(app.handle().clone());
 
@@ -981,7 +935,14 @@ pub fn run() {
             open_main_with_text,
             show_demo_popup,
             open_data_folder,
+            page_ready,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running CrystalTranslate");
+        .build(tauri::generate_context!())
+        .expect("error while running CrystalTranslate")
+        .run(|_app, event| {
+            // Releasing the last window must not end the app. Quitting from the tray has a code.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+                api.prevent_exit();
+            }
+        });
 }

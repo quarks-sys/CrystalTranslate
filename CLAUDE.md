@@ -7,6 +7,7 @@ This guide defines the architecture, non-negotiable engineering invariants, UI d
 - **Windows Architecture**:
   - `main` (`index.html`): Frameless `1280x840` console & settings center (`decorations: false`).
   - `popup` (`popup.html`): Transparent always-on-top floating translation card near cursor, opened by `Alt+Q` or when `directReplace` is off (`decorations: false`, `transparent: true`, `skipTaskbar: true`).
+  - Both windows have `create: false` and are built by `src-tauri/src/window/manager.rs` only when used, then released (main 10 s after closing, popup 60 s after hiding). Never assume a window exists. Send page messages through `Page::deliver`, and never build a window inside a sync command or event handler (deadlock).
 - **Core Capabilities**:
   - **Default flow, like an input method** (`src-tauri/src/replace.rs`): select text, tap `Alt` (or hold it while selecting), and the selection becomes its translation in place. No popup. Driven by `WH_KEYBOARD_LL` + `WH_MOUSE_LL`.
   - Popup flow only: two-stage selection capture, Windows UI Automation (`TextPattern::GetSelection`) first, safe clipboard fallback with modifier neutralization and restoration second.

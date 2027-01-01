@@ -198,6 +198,11 @@ export async function onToggleStateChanged(cb: (enabled: boolean) => void): Prom
   return listen<boolean>("crystal://enabled-changed", (e) => cb(e.payload));
 }
 
+/** Call once the page listens for events. Returns the message that arrived while it was loading. */
+export async function pageReady<T>(): Promise<T | null> {
+  return invoke<T | null>("page_ready");
+}
+
 export async function onMainPrefillText(cb: (text: string) => void): Promise<UnlistenFn> {
   return listen<string>("crystal://main-prefill", (e) => cb(e.payload));
 }
