@@ -10,10 +10,11 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const TURN: Duration = Duration::from_millis(1960);
-/// With the fade-out this makes one full turn, like the light in our own windows
-const MIN_SHOW: Duration = Duration::from_millis(1500);
-const FADE_IN: Duration = Duration::from_millis(150);
-const FADE_OUT: Duration = Duration::from_millis(500);
+/// With the fade-out this is one quick sweep: enough to notice, and out of the way again.
+/// The translation never waits for it. Same times as in our own windows.
+const MIN_SHOW: Duration = Duration::from_millis(600);
+const FADE_IN: Duration = Duration::from_millis(120);
+const FADE_OUT: Duration = Duration::from_millis(300);
 const FRAME: Duration = Duration::from_millis(16);
 /// Slower than every time limit of a translation, in case something goes wrong
 const MAX_SHOW: Duration = Duration::from_secs(60);
@@ -108,22 +109,12 @@ unsafe fn create_window(rect: &RECT) -> Option<Window> {
     .map(Window)
 }
 
-/// The other program may be dark while we are light, so look at what is behind the light.
-/// Only the brightness of a few pixels is used.
-unsafe fn is_dark_behind(rect: &RECT) -> bool {
-    let screen = GetDC(None);
-    let (width, height) = place::size(rect);
-    let (mut dark, mut seen) = (0, 0);
-    for (x, y) in [(20, 50), (50, 20), (80, 50), (50, 80), (95, 80)] {
-        let color = GetPixel(screen, rect.left + width * x / 100, rect.top + height * y / 100).0;
-        if color != CLR_INVALID {
-            let [r, g, b, _] = color.to_le_bytes().map(u32::from);
-            seen += 1;
-            dark += (r * 299 + g * 587 + b * 114 < 128_000) as i32;
-        }
-    }
-    ReleaseDC(None, screen);
-    dark * 2 > seen
+/// Starts with a quick sweep and settles into an even turn, so even a short light goes almost all
+/// the way around
+fn beam_at(elapsed: Duration) -> usize {
+    let t = elapsed.as_secs_f32();
+    let turns = t / TURN.as_secs_f32() + 0.45 * (1.0 - (-t / 0.25).exp());
+    (turns * STEPS as f32) as usize % STEPS
 }
 
 fn animations_enabled() -> bool {
@@ -151,7 +142,12 @@ pub fn run(hwnd: isize, tint: Option<[u8; 3]>, state: &AtomicU8, is_latest: impl
     let target = HWND(hwnd as *mut _);
     let asked = Instant::now();
     let found_in = window_rect(target);
-    let Some(place) = place::find(target) else { return };
+    let Some(place) = place::find(target) else {
+        eprintln!("[light] no input box found");
+        return;
+    };
+    let (width, height) = place::size(&place.rect);
+    eprintln!("[light] {width}x{height}, found after {} ms", asked.elapsed().as_millis());
     while state.load(Ordering::SeqCst) == PREPARED {
         if asked.elapsed() > Duration::from_secs(5) {
             return;
@@ -160,7 +156,7 @@ pub fn run(hwnd: isize, tint: Option<[u8; 3]>, state: &AtomicU8, is_latest: impl
     }
     // A slow program answered only after the translation was done: too late to make sense
     let state_now = state.load(Ordering::SeqCst);
-    let too_late = state_now == FINISHED && asked.elapsed() > Duration::from_millis(1500);
+    let too_late = state_now == FINISHED && asked.elapsed() > Duration::from_millis(900);
     if !matches!(state_now, WANTED | FINISHED) || too_late {
         return;
     }
@@ -178,7 +174,7 @@ unsafe fn play(
     let (width, height) = place::size(&place.rect);
     let size = SIZE { cx: width, cy: height };
     let painter =
-        Painter::new(width as usize, height as usize, place.scale, tint, is_dark_behind(&place.rect));
+        Painter::new(width as usize, height as usize, place.scale, tint, place.on_dark);
     let (Some(mut canvas), Some(window)) = (Canvas::new(size), create_window(&place.rect)) else {
         return;
     };
@@ -207,8 +203,7 @@ unsafe fn play(
             }
         }
 
-        let turn = animated
-            .then(|| (elapsed.as_secs_f32() / TURN.as_secs_f32() * STEPS as f32) as usize % STEPS);
+        let turn = animated.then(|| beam_at(elapsed));
         painter.paint(turn, canvas.pixels());
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -240,5 +235,18 @@ unsafe fn play(
             DispatchMessageW(&message);
         }
         std::thread::sleep(FRAME.saturating_sub(frame_started.elapsed()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_light_still_goes_almost_around() {
+        let at = |ms| beam_at(Duration::from_millis(ms)) as f32 / STEPS as f32;
+        let shortest = (MIN_SHOW + FADE_OUT).as_millis() as u64;
+        assert!(at(shortest) > 0.85, "{}", at(shortest));
+        assert!(at(200) > 0.3, "starts quickly");
     }
 }

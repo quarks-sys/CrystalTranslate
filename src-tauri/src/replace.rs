@@ -67,7 +67,7 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
     }
     let inputs = input_count();
     let keep = cfg.trigger.restore_clipboard;
-    // The practice box draws its own light. Dropping this one lets it finish its turn.
+    // The practice box draws its own light. Dropping this one lets it finish its sweep.
     let light = (!window.is_self && cfg.appearance.waiting_light)
         .then(|| Light::prepare(window.hwnd, &cfg.appearance.waiting_light_color));
     let started = Instant::now();

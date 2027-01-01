@@ -1,33 +1,40 @@
-//! Where to draw the light: around the input box, else the selected text, else the caret or mouse.
+//! Where to draw the light: around the whole input box as people see it, or nowhere.
 
+use super::screen::Picture;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, GUITHREADINFO,
+    GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, GUITHREADINFO,
 };
+
+/// Claude and other programs built on a browser can take a while until they tell where the input
+/// box is, above all the first time. The box stays the same, so a late answer is still right.
+const PATIENCE: Duration = Duration::from_millis(1200);
 
 pub struct Place {
     pub rect: RECT,
     pub scale: f32,
+    /// The other program may be dark while we are light
+    pub on_dark: bool,
 }
 
 pub fn size(r: &RECT) -> (i32, i32) {
     (r.right - r.left, r.bottom - r.top)
 }
 
-fn grow(r: RECT, by: i32) -> RECT {
-    RECT { left: r.left - by, top: r.top - by, right: r.right + by, bottom: r.bottom + by }
+fn grow(r: RECT, x: i32, y: i32) -> RECT {
+    RECT { left: r.left - x, top: r.top - y, right: r.right + x, bottom: r.bottom + y }
 }
 
 fn overlap(a: RECT, b: RECT) -> RECT {
@@ -39,99 +46,98 @@ fn overlap(a: RECT, b: RECT) -> RECT {
     }
 }
 
-/// A whole document is no input box: the light would run around the entire window
-pub fn is_input_box(element: &RECT, window: &RECT) -> bool {
-    let ((w, h), (ww, wh)) = (size(element), size(window));
-    w >= 40 && h >= 12 && (h * 100 <= wh * 45 || w * 100 <= ww * 45 && h * 100 <= wh * 70)
+fn is_usable(r: &RECT) -> bool {
+    size(r).0 >= 40 && size(r).1 >= 12
 }
 
-/// Whether `outer` is still the same input box: the visible frame with its padding and small
-/// buttons, and not the toolbar or panel around it
-fn is_frame_of(text: &RECT, outer: &RECT, scale: f32) -> bool {
-    let ((w, h), (ow, oh)) = (size(text), size(outer));
-    let contains = outer.left <= text.left + 2
-        && outer.top <= text.top + 2
-        && outer.right >= text.right - 2
-        && outer.bottom >= text.bottom - 2;
-    contains && (oh - h) as f32 <= 36.0 * scale && (ow - w) as f32 <= 160.0 * scale
+/// Long text scrolls inside the box, and programs report all of it. Keep the part that shows.
+fn visible_text(text: RECT, parents: &[RECT]) -> RECT {
+    parents.iter().take(4).fold(text, |seen, parent| {
+        let part = overlap(seen, *parent);
+        if is_usable(&part) { part } else { seen }
+    })
 }
 
-/// Most programs report only the text area as the input box, so look for the frame people see
-unsafe fn visible_frame(
-    automation: &IUIAutomation,
-    element: &IUIAutomationElement,
-    text: RECT,
-    window: &RECT,
-    scale: f32,
-) -> RECT {
-    let mut frame = text;
+/// The widest layout box that still lies between the border lines found on the screen.
+/// Without lines, the largest one that only adds some padding.
+fn frame(text: RECT, parents: &[RECT], top: Option<i32>, bottom: Option<i32>, scale: f32) -> RECT {
+    let (w, h) = size(&text);
+    let fits = |r: &&RECT| {
+        let (pw, ph) = size(r);
+        let contains = r.left <= text.left + 2 && r.right >= text.right - 2
+            && r.top <= text.top + 2 && r.bottom >= text.bottom - 2;
+        let upright = match (top, bottom) {
+            (Some(top), Some(bottom)) => r.top >= top - 3 && r.bottom <= bottom + 3,
+            _ => (ph - h) as f32 <= 36.0 * scale,
+        };
+        contains && upright && (pw - w) as f32 <= 160.0 * scale
+    };
+    let widest = parents.iter().filter(fits).max_by_key(|r| size(r)).copied().unwrap_or(text);
+    let beside = if size(&widest).0 - w < (8.0 * scale) as i32 { (8.0 * scale) as i32 } else { 0 };
+    match (top, bottom) {
+        (Some(top), Some(bottom)) => {
+            RECT { left: widest.left - beside, top, right: widest.right + beside, bottom }
+        }
+        _ => {
+            let above = if size(&widest).1 - h < (8.0 * scale) as i32 { (8.0 * scale) as i32 } else { 0 };
+            grow(widest, beside, above)
+        }
+    }
+}
+
+unsafe fn parents_of(automation: &IUIAutomation, element: &IUIAutomationElement) -> Vec<RECT> {
+    let mut found = Vec::new();
     if let Ok(walker) = automation.RawViewWalker() {
         let mut inner = element.clone();
-        for _ in 0..8 {
+        for _ in 0..9 {
             let Ok(outer) = walker.GetParentElement(&inner) else { break };
             let Ok(rect) = outer.CurrentBoundingRectangle() else { break };
-            let rect = overlap(rect, *window);
-            if !is_frame_of(&text, &rect, scale) {
-                break;
-            }
-            if size(&rect).0 >= size(&frame).0 && size(&rect).1 >= size(&frame).1 {
-                frame = rect;
-            }
+            found.push(rect);
             inner = outer;
         }
     }
-    // Without a frame, keep the line away from the letters
-    let padding = text.top - frame.top + frame.bottom - text.bottom;
-    if (padding as f32) < 8.0 * scale { grow(frame, (8.0 * scale) as i32) } else { frame }
+    found
 }
 
-unsafe fn selection_rect(automation: &IUIAutomation, element: &IUIAutomationElement) -> Option<RECT> {
-    use windows::core::Interface;
-    let pattern: IUIAutomationTextPattern =
-        element.GetCurrentPattern(UIA_TextPatternId).ok()?.cast().ok()?;
-    let ranges = pattern.GetSelection().ok()?;
-    let mut found: Option<RECT> = None;
-    for i in 0..ranges.Length().ok()?.min(8) {
-        let array = ranges.GetElement(i).ok()?.GetBoundingRectangles().ok()?;
-        let mut lines = std::ptr::null_mut();
-        if let Ok(count) = automation.SafeArrayToRectNativeArray(array, &mut lines) {
-            if !lines.is_null() {
-                for line in std::slice::from_raw_parts(lines, count.max(0) as usize) {
-                    let all = found.get_or_insert(*line);
-                    all.left = all.left.min(line.left);
-                    all.top = all.top.min(line.top);
-                    all.right = all.right.max(line.right);
-                    all.bottom = all.bottom.max(line.bottom);
-                }
-                CoTaskMemFree(Some(lines as _));
-            }
-        }
-        let _ = SafeArrayDestroy(array);
-    }
-    found.filter(|r| size(r).0 >= 4 && size(r).1 >= 4)
-}
-
-unsafe fn ask(automation: &IUIAutomation, window: &RECT, scale: f32) -> Option<RECT> {
+/// The input box with its frame, None while the program has not told us yet
+unsafe fn ask(automation: &IUIAutomation, window: &RECT, scale: f32) -> Option<Place> {
     let element = automation.GetFocusedElement().ok()?;
-    let visible = overlap(element.CurrentBoundingRectangle().ok()?, *window);
-    if is_input_box(&visible, window) {
-        return Some(visible_frame(automation, &element, visible, window, scale));
+    let kind = element.CurrentControlType().ok()?;
+    let rect = overlap(element.CurrentBoundingRectangle().ok()?, *window);
+    if !is_usable(&rect) {
+        return None;
     }
-    let text = selection_rect(automation, &element)?;
-    Some(grow(overlap(text, *window), (7.0 * scale) as i32))
+    if kind == UIA_DocumentControlTypeId {
+        // In a browser this is the whole page, in Word or Notepad the area to write in
+        let is_page = element.CurrentFrameworkId().is_ok_and(|id| id.to_string() == "Chrome");
+        let on_dark = || Picture::take(rect).is_some_and(|p| p.is_dark(&rect));
+        return (!is_page).then(|| Place { rect, scale, on_dark: on_dark() });
+    }
+    if kind != UIA_EditControlTypeId {
+        return None;
+    }
+    let parents = parents_of(automation, &element);
+    let text = overlap(visible_text(rect, &parents), *window);
+    let reach = (150.0 * scale) as i32;
+    let picture = Picture::take(overlap(grow(text, 0, reach), *window));
+    let (top, bottom) = picture.as_ref().map_or((None, None), |p| p.border(&text));
+    Some(Place {
+        rect: overlap(frame(text, &parents, top, bottom, scale), *window),
+        scale,
+        on_dark: picture.is_some_and(|p| p.is_dark(&text)),
+    })
 }
 
-unsafe fn from_automation(window: &RECT, scale: f32) -> Option<RECT> {
+unsafe fn from_automation(window: &RECT, scale: f32) -> Option<Place> {
     let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+    let started = Instant::now();
     let found = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok().and_then(
-        |automation: IUIAutomation| {
-            // Browsers and programs built on them only get ready when they are asked for the first time
-            ask(&automation, window, scale).or_else(|| {
-                (0..2).find_map(|_| {
-                    std::thread::sleep(std::time::Duration::from_millis(80));
-                    ask(&automation, window, scale)
-                })
-            })
+        |automation: IUIAutomation| loop {
+            let found = ask(&automation, window, scale);
+            if found.is_some() || started.elapsed() > PATIENCE {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(60));
         },
     );
     if initialized {
@@ -140,48 +146,55 @@ unsafe fn from_automation(window: &RECT, scale: f32) -> Option<RECT> {
     found
 }
 
-/// Programs without accessibility support often still have a normal Windows caret
-unsafe fn from_caret(hwnd: HWND, scale: f32) -> Option<RECT> {
-    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-    GetGUIThreadInfo(GetWindowThreadProcessId(hwnd, None), &mut info).ok()?;
-    let caret = info.rcCaret;
-    if info.hwndCaret.0.is_null() || size(&caret).1 < 6 {
-        return None;
+/// Any question makes a browser start to describe its page
+pub fn wake() {
+    unsafe {
+        let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let _ = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+            .and_then(|automation| automation.GetFocusedElement())
+            .and_then(|element| element.CurrentControlType());
+        if initialized {
+            CoUninitialize();
+        }
     }
-    let mut at = POINT { x: caret.left, y: caret.top };
-    ClientToScreen(info.hwndCaret, &mut at).ok().ok()?;
-    Some(around(POINT { x: at.x, y: at.y + size(&caret).1 / 2 }, scale))
 }
 
-fn around(at: POINT, scale: f32) -> RECT {
-    let (w, h) = ((90.0 * scale) as i32, (22.0 * scale) as i32);
-    RECT { left: at.x - w, top: at.y - h, right: at.x + w, bottom: at.y + h }
+/// Older programs say nothing about their input boxes, but each one is a window of its own
+unsafe fn from_control(hwnd: HWND, window: &RECT, scale: f32) -> Option<Place> {
+    let mut info =
+        GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    GetGUIThreadInfo(GetWindowThreadProcessId(hwnd, None), &mut info).ok()?;
+    if info.hwndFocus.0.is_null() || info.hwndFocus == hwnd {
+        return None;
+    }
+    let mut rect = RECT::default();
+    GetWindowRect(info.hwndFocus, &mut rect).ok()?;
+    let rect = overlap(rect, *window);
+    // As large as the window means it is the whole interface and not a box
+    let ((w, h), (ww, wh)) = (size(&rect), size(window));
+    if !is_usable(&rect) || w * 100 >= ww * 95 && h * 100 >= wh * 85 {
+        return None;
+    }
+    Some(Place { rect, scale, on_dark: Picture::take(rect).is_some_and(|p| p.is_dark(&rect)) })
 }
 
 pub fn find(hwnd: HWND) -> Option<Place> {
     unsafe {
         let mut window = RECT::default();
         GetWindowRect(hwnd, &mut window).ok()?;
-        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-        let rect = from_automation(&window, scale)
-            .filter(|r| size(r).0 > 8 && size(r).1 > 8)
-            .or_else(|| from_caret(hwnd, scale))
-            .or_else(|| {
-                let mut mouse = POINT::default();
-                GetCursorPos(&mut mouse).ok()?;
-                Some(around(mouse, scale))
-            })?;
-        // Nothing outside the program: a maximized window is a little larger than the screen
-        let rect = overlap(rect, window);
-
-        let middle = POINT { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 };
+        let middle = POINT { x: (window.left + window.right) / 2, y: (window.top + window.bottom) / 2 };
         let mut monitor =
             MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if GetMonitorInfoW(MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool() {
-            let rect = overlap(rect, monitor.rcMonitor);
-            return (size(&rect).0 > 8 && size(&rect).1 > 8).then_some(Place { rect, scale });
+        // A maximized window is a little larger than the screen
+        if GetMonitorInfoW(MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool()
+            && size(&window).0 >= size(&monitor.rcMonitor).0
+        {
+            window = overlap(window, monitor.rcMonitor);
         }
-        None
+        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+        from_automation(&window, scale)
+            .or_else(|| from_control(hwnd, &window, scale))
+            .filter(|place| is_usable(&place.rect))
     }
 }
 
@@ -189,28 +202,50 @@ pub fn find(hwnd: HWND) -> Option<Place> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn tells_input_boxes_from_documents() {
-        let window = RECT { left: 0, top: 0, right: 2560, bottom: 1368 };
-        let at = |w, h| RECT { left: 100, top: 100, right: 100 + w, bottom: 100 + h };
-        assert!(is_input_box(&at(1075, 32), &window), "Claude");
-        assert!(is_input_box(&at(1000, 500), &window), "long message");
-        assert!(!is_input_box(&at(2400, 1200), &window), "Word, Notepad, web page");
-        assert!(!is_input_box(&at(0, 0), &window), "unknown");
-        let chat = RECT { left: 1282, top: 0, right: 2564, bottom: 1324 };
-        assert!(is_input_box(&RECT { left: 1762, top: 1122, right: 2534, bottom: 1240 }, &chat), "WeChat");
+    fn at(x: i32, y: i32, w: i32, h: i32) -> RECT {
+        RECT { left: x, top: y, right: x + w, bottom: y + h }
+    }
+
+    /// Sizes measured in Claude at 150% scaling
+    fn claude() -> (RECT, Vec<RECT>) {
+        let parents = vec![
+            at(495, 1259, 1099, 32), at(507, 1242, 1087, 66), at(519, 1254, 1075, 42),
+            at(465, 1254, 1129, 42), at(453, 1242, 1153, 66), at(453, 1242, 1153, 114),
+            at(405, 1242, 1249, 114), at(348, 66, 1364, 1290),
+        ];
+        (at(519, 1259, 1075, 32), parents)
     }
 
     #[test]
-    fn finds_the_frame_people_see() {
-        let at = |x, y, w, h| RECT { left: x, top: y, right: x + w, bottom: y + h };
-        let claude = at(704, 1259, 1075, 32);
-        assert!(is_frame_of(&claude, &at(680, 1259, 1099, 32), 1.5));
-        assert!(is_frame_of(&claude, &at(638, 1242, 1153, 66), 1.5), "rounded frame");
-        assert!(!is_frame_of(&claude, &at(638, 1242, 1153, 114), 1.5), "frame with the row below");
-        let wechat = at(1762, 1122, 772, 118);
-        assert!(is_frame_of(&wechat, &at(1744, 1110, 802, 130), 1.5));
-        assert!(!is_frame_of(&wechat, &at(1732, 1108, 826, 210), 1.5), "with the toolbar");
-        assert!(!is_frame_of(&claude, &at(0, 0, 50, 50), 1.5), "elsewhere");
+    fn claude_gets_its_rounded_frame() {
+        let (text, parents) = claude();
+        assert_eq!(frame(text, &parents, Some(1242), Some(1308), 1.5), at(453, 1242, 1153, 66));
+        assert_eq!(frame(text, &parents, None, None, 1.5), at(453, 1242, 1153, 66), "no line seen");
+    }
+
+    #[test]
+    fn claude_with_pictures_above_the_text() {
+        let text = at(519, 1259, 1075, 32);
+        let parents = [at(465, 1254, 1129, 42), at(453, 1122, 1153, 186), at(453, 1122, 1153, 234)];
+        assert_eq!(frame(text, &parents, Some(1122), Some(1308), 1.5), at(453, 1122, 1153, 186));
+    }
+
+    #[test]
+    fn wechat_includes_the_row_of_buttons() {
+        let text = at(1762, 1122, 772, 118);
+        let parents = [at(1744, 1110, 802, 130), at(1732, 1108, 826, 210), at(1732, 120, 826, 1198)];
+        assert_eq!(frame(text, &parents, Some(1110), Some(1306), 1.5), at(1744, 1110, 802, 196));
+    }
+
+    #[test]
+    fn a_plain_box_gets_some_room() {
+        assert_eq!(frame(at(100, 100, 300, 30), &[], None, None, 1.0), at(92, 92, 316, 46));
+    }
+
+    #[test]
+    fn long_text_is_cut_to_the_part_that_shows() {
+        let scrolled = at(519, 300, 1075, 1000);
+        let parents = [at(495, 300, 1099, 1000), at(507, 700, 1087, 600)];
+        assert_eq!(visible_text(scrolled, &parents), at(519, 700, 1075, 600));
     }
 }

@@ -48,7 +48,7 @@ The look is settled: calm, flat, readable. Keep it, and do not restyle existing 
 **Look**
 - White or dark surfaces with thin borders. No glass, no decorative gradients or shadows. Color only carries meaning (switches, primary button, status).
 - Already in place, keep but do not spread: the accent gradient (`--accent-fill`), the faint light-mode sidebar tint, and the small shadows on popovers, switches and selected segments.
-- The light around a border (`WaitingLight`) means "translating" and nothing else, apart from its preview in the settings. It plays at least one full turn, never delays the translation, and is removed from the page when idle.
+- The light around a border (`WaitingLight`) means "translating" and nothing else, apart from its preview in the settings. It is a reminder, not a show: the translation never waits for it, a quick answer gets one short sweep (about 0.9 s), and only a slow one keeps it turning. It is removed from the page when idle.
 - Take colors and radii from the variables in `tokens.css`, never hardcoded. Appearance is only light, dark or system (`src/lib/appearance.ts`); check both light and dark.
 - Text is at least 12px, weight 400 to 700, with contrast of at least 4.5:1 for small helper text.
 - Icons come from `lucide-react`, no emoji. Setting rows have no icon, and their controls align right.

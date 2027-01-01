@@ -889,6 +889,9 @@ pub fn run() {
                         }
                         HookEvent::SelectionLikely => {
                             let cfg = app_handle_hook.state::<AppState>().config.read().clone();
+                            if cfg.appearance.waiting_light && cfg.trigger.direct_replace {
+                                light::warm_up(capture::get_foreground_info().hwnd);
+                            }
                             tauri::async_runtime::spawn(async move {
                                 engines::online::warm_up(&cfg.engines).await
                             });

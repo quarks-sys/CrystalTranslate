@@ -6,8 +6,10 @@ pub mod paint;
 mod overlay;
 #[cfg(windows)]
 mod place;
+#[cfg(windows)]
+mod screen;
 
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 const PREPARED: u8 = 0;
@@ -18,13 +20,24 @@ const CANCELLED: u8 = 3;
 /// A new translation takes over from the light of the one before
 static LATEST: AtomicU64 = AtomicU64::new(0);
 
-/// Dropping it lets the light finish its turn and fade, or never appear if `show` was not called.
+/// Text was selected, so a translation may follow. Programs built on a browser need a moment before
+/// they tell where their input box is, but only the first time.
+pub fn warm_up(hwnd: isize) {
+    static ASKED: AtomicIsize = AtomicIsize::new(0);
+    if hwnd == 0 || ASKED.swap(hwnd, Ordering::SeqCst) == hwnd {
+        return;
+    }
+    #[cfg(windows)]
+    let _ = std::thread::Builder::new().name("crystal-light".into()).spawn(place::wake);
+}
+
+/// Dropping it lets the light finish its sweep and fade, or never appear if `show` was not called.
 pub struct Light {
     state: Arc<AtomicU8>,
 }
 
 impl Light {
-    /// Start looking for the input box. Must be called while the text is still selected.
+    /// Start looking for the input box.
     pub fn prepare(hwnd: isize, color: &str) -> Self {
         let state = Arc::new(AtomicU8::new(PREPARED));
         let id = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
@@ -66,10 +79,10 @@ mod tests {
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
         let before = front();
         let place = place::find(windows::Win32::Foundation::HWND(before as *mut _));
-        println!("{:?}", place.map(|p| p.rect));
+        println!("{:?}", place.map(|p| (p.rect, p.on_dark)));
         let light = Light::prepare(before, "colorful");
         light.show();
-        std::thread::sleep(std::time::Duration::from_millis(1200));
+        std::thread::sleep(std::time::Duration::from_millis(250));
         assert_eq!(front(), before, "the light must not take focus");
         drop(light);
         std::thread::sleep(std::time::Duration::from_millis(1200));
