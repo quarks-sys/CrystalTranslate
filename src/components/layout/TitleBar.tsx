@@ -3,23 +3,19 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Copy,
   Minus,
-  Moon,
-  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Square,
-  Sun,
   X,
 } from "lucide-react";
 import { isTauriRuntime } from "../../lib/tauriApi";
 import { PortalTooltip } from "../ui/PortalTooltip";
 
 interface TitleBarProps {
+  /** The home page has no sidebar and shows the main switch itself. */
+  advanced: boolean;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
-  darkMode: boolean;
-  onToggleDarkMode: () => void;
-  onOpenAppearance: () => void;
   globalEnabled: boolean;
   onToggleGlobalEnabled: () => void;
 }
@@ -28,11 +24,9 @@ interface TitleBarProps {
  * Crystal UI Spec 4.1 · 40px Frameless Integrated TitleBar
  */
 export const TitleBar: React.FC<TitleBarProps> = ({
+  advanced,
   sidebarCollapsed,
   onToggleSidebar,
-  darkMode,
-  onToggleDarkMode,
-  onOpenAppearance,
   globalEnabled,
   onToggleGlobalEnabled,
 }) => {
@@ -79,19 +73,22 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     >
       {/* Left: Sidebar Toggle + Divider + Brand & Live Status */}
       <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
-        <PortalTooltip content={sidebarCollapsed ? "展开侧栏 (Ctrl+B)" : "收起侧栏 (Ctrl+B)"} side="bottom">
-          <button
-            type="button"
-            onClick={onToggleSidebar}
-            className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)] shrink-0"
-            style={{ borderRadius: "var(--r-pill)", color: "var(--text2)" }}
-            aria-label="切换侧栏"
-          >
-            {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
-          </button>
-        </PortalTooltip>
-
-        <span className="w-[1px] h-4 shrink-0" style={{ background: "var(--line)" }} />
+        {advanced && (
+          <>
+            <PortalTooltip content={sidebarCollapsed ? "展开侧栏 (Ctrl+B)" : "收起侧栏 (Ctrl+B)"} side="bottom">
+              <button
+                type="button"
+                onClick={onToggleSidebar}
+                className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)] shrink-0"
+                style={{ borderRadius: "var(--r-pill)", color: "var(--text2)" }}
+                aria-label="切换侧栏"
+              >
+                {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+              </button>
+            </PortalTooltip>
+            <span className="w-[1px] h-4 shrink-0" style={{ background: "var(--line)" }} />
+          </>
+        )}
 
         <div className="flex items-center gap-2 pl-0.5 shrink-0">
           <img
@@ -102,35 +99,30 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <span className="text-[13px] font-semibold tracking-tight whitespace-nowrap" style={{ color: "var(--text)" }}>
             CrystalTranslate
           </span>
-          <span
-            className="text-[11px] font-medium px-1.5 py-0.5 shrink-0 whitespace-nowrap"
-            style={{
-              borderRadius: "var(--r-pill)",
-              background: "var(--accent-soft)",
-              color: "var(--accent-text)",
-            }}
-          >
-            v1.0
-          </span>
+          <span className="type-caption">v1.1</span>
         </div>
 
-        <button
-          type="button"
-          onClick={onToggleGlobalEnabled}
-          className="ml-1 inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-all hover:opacity-90 active:scale-[0.97] shrink-0 whitespace-nowrap"
-          style={{
-            borderRadius: "var(--r-pill)",
-            background: globalEnabled ? "var(--success-soft)" : "color-mix(in srgb, var(--text3) 14%, transparent)",
-            color: globalEnabled ? "var(--success)" : "var(--text3)",
-            border: "1px solid var(--line-subtle)",
-          }}
-        >
-          <span
-            className="w-1.5 h-1.5 rounded-full shrink-0"
-            style={{ background: globalEnabled ? "var(--success)" : "var(--text3)" }}
-          />
-          <span>{globalEnabled ? "全局划词监听中" : "全局划词已暂停"}</span>
-        </button>
+        {advanced && (
+          <button
+            type="button"
+            onClick={onToggleGlobalEnabled}
+            aria-pressed={globalEnabled}
+            title={globalEnabled ? "点击暂停" : "点击开启"}
+            className="ml-1 inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium cursor-pointer transition-all hover:opacity-90 active:scale-[0.97] shrink-0 whitespace-nowrap"
+            style={{
+              borderRadius: "var(--r-pill)",
+              background: globalEnabled ? "var(--success-soft)" : "color-mix(in srgb, var(--text3) 14%, transparent)",
+              color: globalEnabled ? "var(--success)" : "var(--text2)",
+              border: "1px solid var(--line-subtle)",
+            }}
+          >
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ background: globalEnabled ? "var(--success)" : "var(--text3)" }}
+            />
+            <span>{globalEnabled ? "划词翻译已开启" : "划词翻译已暂停"}</span>
+          </button>
+        )}
       </div>
 
       {/* Center: Pure Drag Region */}
@@ -142,32 +134,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
       {/* Right: Global Low-Freq Tools + Divider + Window Controls */}
       <div className="flex items-center gap-1 shrink-0">
-        <PortalTooltip content="外观与液态玻璃工作室" side="bottom">
-          <button
-            type="button"
-            onClick={onOpenAppearance}
-            className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)]"
-            style={{ borderRadius: "var(--r-pill)", color: "var(--text2)" }}
-            aria-label="外观工作室"
-          >
-            <Palette size={14} />
-          </button>
-        </PortalTooltip>
-
-        <PortalTooltip content={darkMode ? "切换至浅色模式" : "切换至深色护眼模式"} side="bottom">
-          <button
-            type="button"
-            onClick={onToggleDarkMode}
-            className="w-7 h-7 flex items-center justify-center cursor-pointer transition-colors hover:bg-[var(--accent-soft)]"
-            style={{ borderRadius: "var(--r-pill)", color: "var(--text2)" }}
-            aria-label="切换明暗模式"
-          >
-            {darkMode ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
-        </PortalTooltip>
-
-        <span className="w-[1px] h-4 mx-1" style={{ background: "var(--line)" }} />
-
         <button
           type="button"
           onClick={handleMinimize}

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AppConfig, StatsSummary } from "./lib/types";
 import { DEFAULT_APP_CONFIG, formatHoldKeyLabel } from "./lib/defaults";
-import { applyAppearanceToDocument } from "./lib/themes";
+import { useAppearance } from "./lib/appearance";
 import {
   getConfig,
   getStats,
@@ -12,11 +12,10 @@ import {
   saveConfig,
   setGlobalEnabled,
 } from "./lib/tauriApi";
-import { AmbientCanvas } from "./components/layout/AmbientCanvas";
 import { TitleBar } from "./components/layout/TitleBar";
 import { NavPageId, Sidebar } from "./components/layout/Sidebar";
-import { AppearanceDrawer } from "./components/layout/AppearanceDrawer";
 import { ToastHUD, ToastItem } from "./components/ui/ToastHUD";
+import { HomePage } from "./pages/HomePage";
 import { WorkspacePage } from "./pages/WorkspacePage";
 import { HistoryPage } from "./pages/HistoryPage";
 import { GlossaryPage } from "./pages/GlossaryPage";
@@ -26,8 +25,8 @@ import { GeneralSettingsPage } from "./pages/GeneralSettingsPage";
 
 export const App: React.FC = () => {
   const [config, setConfig] = useState<AppConfig>(DEFAULT_APP_CONFIG);
-  const [activePage, setActivePage] = useState<NavPageId>("workspace");
-  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [activePage, setActivePage] = useState<"home" | NavPageId>("home");
+  const [loaded, setLoaded] = useState(!isTauriRuntime());
   const [stats, setStats] = useState<StatsSummary | null>(null);
   const [prefillText, setPrefillText] = useState("");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -60,16 +59,18 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Apply Crystal UI Spec CSS tokens whenever appearance changes
-  useEffect(() => {
-    applyAppearanceToDocument(config.appearance);
-  }, [config.appearance]);
+  const dark = useAppearance(config.appearance);
 
   // Initial load & Tauri event subscriptions
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    void getConfig().then(setConfig).catch(() => {});
-    void refreshStats();
+    void getConfig()
+      .then((next) => {
+        setConfig(next);
+        setLoaded(true);
+        void refreshStats();
+      })
+      .catch((e) => pushToast(`读取设置失败，请重新打开软件：${String(e)}`, "danger"));
 
     const u1 = onConfigUpdated((next) => setConfig(next));
     const u2 = onToggleStateChanged((enabled) => {
@@ -105,6 +106,14 @@ export const App: React.FC = () => {
       void saveConfig(next).catch(() => {});
     }, 180);
   }, []);
+
+  // The window frame is drawn by Windows, so it needs to know what "follow the system" means now.
+  // Waiting for the saved config matters: saving earlier would overwrite it with the defaults.
+  useEffect(() => {
+    if (loaded && config.appearance.darkMode !== dark) {
+      updateConfig({ ...config, appearance: { ...config.appearance, darkMode: dark } });
+    }
+  }, [loaded, dark, config, updateConfig]);
 
   // Ctrl+B sidebar collapse shortcut (Crystal UI Spec 4.2)
   useEffect(() => {
@@ -147,11 +156,12 @@ export const App: React.FC = () => {
     }
   };
 
+  const atHome = activePage === "home";
+
   return (
     <div className="relative w-full h-full flex flex-col overflow-hidden">
-      <AmbientCanvas appearance={config.appearance} />
-
       <TitleBar
+        advanced={!atHome}
         sidebarCollapsed={config.appearance.sidebarCollapsed}
         onToggleSidebar={() =>
           updateConfig({
@@ -162,42 +172,46 @@ export const App: React.FC = () => {
             },
           })
         }
-        darkMode={config.appearance.darkMode}
-        onToggleDarkMode={() =>
-          updateConfig({
-            ...config,
-            appearance: {
-              ...config.appearance,
-              darkMode: !config.appearance.darkMode,
-            },
-          })
-        }
-        onOpenAppearance={() => setAppearanceOpen(true)}
         globalEnabled={config.trigger.enabled}
         onToggleGlobalEnabled={() => void handleToggleGlobalEnabled(!config.trigger.enabled)}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        <Sidebar
-          activePage={activePage}
-          onSelectPage={setActivePage}
-          collapsed={config.appearance.sidebarCollapsed}
-          holdKeyLabel={formatHoldKeyLabel(config.trigger.holdKey)}
-          globalEnabled={config.trigger.enabled}
-        />
+        {!atHome && (
+          <Sidebar
+            activePage={activePage}
+            onSelectPage={setActivePage}
+            onBack={() => setActivePage("home")}
+            collapsed={config.appearance.sidebarCollapsed}
+            holdKeyLabel={formatHoldKeyLabel(config.trigger.holdKey)}
+            globalEnabled={config.trigger.enabled}
+          />
+        )}
 
         <main
           ref={mainScrollRef}
           className="crystal-scroll flex-1 overflow-y-auto overflow-x-hidden px-6 pt-5"
         >
-          <div className="max-w-[1040px] mx-auto animate-card-in" key={activePage}>
+          <div
+            className={`${atHome ? "max-w-[680px]" : "max-w-[1040px]"} mx-auto animate-card-in`}
+            key={activePage}
+          >
+            {atHome && loaded && (
+              <HomePage
+                config={config}
+                onUpdateConfig={updateConfig}
+                onToggleEnabled={(en) => void handleToggleGlobalEnabled(en)}
+                onOpenAdvanced={() => setActivePage("trigger")}
+                onOpenHistory={() => setActivePage("history")}
+                onToast={pushToast}
+              />
+            )}
+
             {activePage === "workspace" && (
               <WorkspacePage
-                config={config}
                 stats={stats}
                 prefillText={prefillText}
                 onConsumePrefill={() => setPrefillText("")}
-                onToggleGlobalEnabled={(en) => void handleToggleGlobalEnabled(en)}
                 onToast={pushToast}
                 onRefreshStats={() => void refreshStats()}
               />
@@ -238,7 +252,6 @@ export const App: React.FC = () => {
                 config={config}
                 stats={stats}
                 onUpdateConfig={updateConfig}
-                onOpenAppearance={() => setAppearanceOpen(true)}
                 onToast={pushToast}
                 onRefreshStats={() => void refreshStats()}
               />
@@ -246,13 +259,6 @@ export const App: React.FC = () => {
           </div>
         </main>
       </div>
-
-      <AppearanceDrawer
-        open={appearanceOpen}
-        appearance={config.appearance}
-        onChange={(appearance) => updateConfig({ ...config, appearance })}
-        onClose={() => setAppearanceOpen(false)}
-      />
 
       <ToastHUD toasts={toasts} />
     </div>

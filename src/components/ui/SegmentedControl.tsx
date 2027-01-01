@@ -27,9 +27,9 @@ export function SegmentedControl<T extends string = string>({
 }: SegmentedControlProps<T>) {
   const padClass =
     size === "xs"
-      ? "px-2 py-1 text-[11.5px]"
+      ? "px-2 py-1 text-[12px]"
       : size === "sm"
-      ? "px-3 py-1.5 text-[12.5px]"
+      ? "px-3 py-1.5 text-[13px]"
       : "px-3.5 py-2 text-[13px]";
 
   return (
@@ -47,16 +47,17 @@ export function SegmentedControl<T extends string = string>({
           <button
             key={opt.value}
             type="button"
+            aria-pressed={active}
             onClick={() => onChange(opt.value)}
             className={`inline-flex items-center justify-center gap-1.5 font-medium cursor-pointer transition-all duration-150 ${
               fullWidth ? "flex-1" : ""
             } ${padClass}`}
             style={{
               borderRadius: "calc(var(--r-btn) - 2px)",
-              background: active ? "var(--card-solid)" : "transparent",
+              background: active ? "var(--thumb)" : "transparent",
               color: active ? "var(--text)" : "var(--text2)",
               boxShadow: active
-                ? "0 2px 6px rgba(0, 0, 0, 0.08), var(--glass-inset)"
+                ? "0 1px 2px rgba(0, 0, 0, 0.1)"
                 : "none",
             }}
           >

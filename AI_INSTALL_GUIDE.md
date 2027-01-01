@@ -33,12 +33,12 @@ powershell -ExecutionPolicy Bypass -File scripts/install-resources.ps1 -Check -J
 - `qwen3:8b`：Alibaba Qwen3 8B（~5.2 GB，需 >= 8 GB 显存）
 
 ### Step 3 · 执行一键非交互式安装与自动回填配置
-标准安装版配置路径一般为 `%APPDATA%\CrystalTranslate\config.json`（绿色便携版为同目录 `user_data\config.json`）：
+标准安装版配置路径一般为 `%APPDATA%\com.crystaltranslate.desktop\config.json`（绿色便携版为同目录 `user_data\config.json`）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/install-resources.ps1 `
   -Resources "ollama_runtime,hy-mt1.5-1.8b" `
-  -AutoConfigureConfig "$env:APPDATA\CrystalTranslate\config.json" `
+  -AutoConfigureConfig "$env:APPDATA\com.crystaltranslate.desktop\config.json" `
   -Json
 ```
 若用户希望同时把主翻译引擎直接切换为刚装好的本地模型，附加 `-SwitchPrimaryToOllama`。

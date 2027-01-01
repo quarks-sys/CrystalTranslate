@@ -15,6 +15,11 @@ node scripts/spec-audit.mjs
 if ($LASTEXITCODE -ne 0) { throw "Spec audit failed" }
 
 Write-Host "[2/3] Building Tauri v2 release binary & NSIS installer..."
+# Keep this computer's folder names, such as the user name, out of the published program
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+    "--remap-path-prefix=$env:USERPROFILE=~",
+    "--remap-path-prefix=$root=."
+) -join [char]0x1f
 & npx.cmd tauri build
 if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
 
@@ -23,7 +28,7 @@ $releaseDir = Join-Path $root "release"
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
 
 # Copy NSIS installer
-$nsisFiles = Get-ChildItem (Join-Path $root "src-tauri\target\release\bundle\nsis\*.exe") -ErrorAction SilentlyContinue
+$nsisFiles = Get-ChildItem (Join-Path $root "src-tauri\target\release\bundle\nsis\*_${version}_*.exe") -ErrorAction SilentlyContinue
 foreach ($f in $nsisFiles) {
     Copy-Item $f.FullName -Destination $releaseDir -Force
 }

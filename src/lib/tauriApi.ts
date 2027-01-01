@@ -6,6 +6,7 @@ import {
   HistoryRecord,
   OllamaStatus,
   PopupPayload,
+  PracticeEvent,
   ReplaceUndoneEvent,
   ResourceEnvInfo,
   ResourceLogEvent,
@@ -18,8 +19,20 @@ import {
 export const isTauriRuntime = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/**
+ * In packaged builds the page can load before the backend has finished starting, and the first
+ * calls fail. Falling back to the defaults would overwrite the saved settings on the next change,
+ * so keep asking for up to 10 seconds.
+ */
 export async function getConfig(): Promise<AppConfig> {
-  return invoke<AppConfig>("get_config");
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await invoke<AppConfig>("get_config");
+    } catch (e) {
+      if (attempt >= 100) throw e;
+      await new Promise((resolve) => window.setTimeout(resolve, 100));
+    }
+  }
 }
 
 export async function saveConfig(config: AppConfig): Promise<AppConfig> {
@@ -98,6 +111,11 @@ export async function getStats(): Promise<StatsSummary> {
   return invoke<StatsSummary>("get_stats");
 }
 
+/** Keeps the current settings as config.backup.json */
+export async function backupSettings(): Promise<void> {
+  return invoke<void>("backup_settings");
+}
+
 export async function clearCache(): Promise<void> {
   return invoke<void>("clear_cache");
 }
@@ -137,6 +155,15 @@ export async function hidePopupWindow(): Promise<void> {
 
 export async function resizePopupWindow(width: number, height: number): Promise<void> {
   return invoke<void>("resize_popup_window", { width, height });
+}
+
+/** While active, our own window reacts to the trigger like any other program. */
+export async function setPracticeActive(active: boolean): Promise<void> {
+  return invoke<void>("set_practice_active", { active });
+}
+
+export async function onPractice(cb: (ev: PracticeEvent) => void): Promise<UnlistenFn> {
+  return listen<PracticeEvent>("crystal://practice", (e) => cb(e.payload));
 }
 
 export async function setPopupPinned(pinned: boolean): Promise<void> {

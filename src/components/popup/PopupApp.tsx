@@ -23,7 +23,7 @@ import {
   TranslationResponse,
 } from "../../lib/types";
 import { DEFAULT_APP_CONFIG } from "../../lib/defaults";
-import { applyAppearanceToDocument } from "../../lib/themes";
+import { useAppearance } from "../../lib/appearance";
 import {
   copyToClipboard,
   getConfig,
@@ -44,6 +44,7 @@ import {
   undoLastReplace,
 } from "../../lib/tauriApi";
 import { Button } from "../ui/Button";
+import { Tag } from "../ui/Tag";
 import { Switch } from "../ui/Switch";
 
 type QuickTarget = "auto" | TargetLang;
@@ -67,9 +68,10 @@ export const PopupApp: React.FC = () => {
   const [statusNote, setStatusNote] = useState<string>("");
   const cardRef = useRef<HTMLDivElement>(null);
 
+  useAppearance(config.appearance);
+
   useEffect(() => {
     configRef.current = config;
-    applyAppearanceToDocument(config.appearance);
   }, [config]);
 
   const flashNote = useCallback((msg: string) => {
@@ -99,7 +101,7 @@ export const PopupApp: React.FC = () => {
         }
       } else {
         setReplaceStage("replaced");
-        flashNote("预览模式：已模拟替换原句，点右键即可撤回");
+        flashNote("预览模式：已模拟替换原句");
       }
     },
     [flashNote]
@@ -119,12 +121,12 @@ export const PopupApp: React.FC = () => {
       }
     } else {
       setReplaceStage("undone");
-      flashNote("预览模式：已右键撤回并恢复原句");
+      flashNote("预览模式：已撤回并恢复原句");
     }
   }, [replaceStage, flashNote]);
 
   const executeTranslate = useCallback(
-    async (text: string, mode: QuickTarget, appName?: string, allowAutoReplace = false) => {
+    async (text: string, mode: QuickTarget, appName?: string) => {
       const clean = text.trim();
       if (!clean) return;
       setLoading(true);
@@ -165,9 +167,6 @@ export const PopupApp: React.FC = () => {
         setResponse(demoRes);
         setDetectedLabel("简体中文");
         setLoading(false);
-        if (allowAutoReplace && configRef.current.trigger.autoReplaceSelection) {
-          void performReplace(clean, demoRes.results[0].translatedText);
-        }
         return;
       }
 
@@ -180,11 +179,6 @@ export const PopupApp: React.FC = () => {
         });
         setResponse(res);
         setDetectedLabel(res.detectedLabel);
-
-        const firstOk = res.results.find((r) => !r.error && r.translatedText.trim());
-        if (allowAutoReplace && configRef.current.trigger.autoReplaceSelection && firstOk) {
-          await performReplace(clean, firstOk.translatedText);
-        }
       } catch (e) {
         setResponse({
           requestId: "err",
@@ -209,14 +203,14 @@ export const PopupApp: React.FC = () => {
         setLoading(false);
       }
     },
-    [sourceApp, performReplace]
+    [sourceApp]
   );
 
   // Listen for Rust config, trigger, stream, and right-click undo events
   useEffect(() => {
     if (!isTauriRuntime()) {
-      setSourceText("按住快捷键并选取文字，即刻享受丝滑液态玻璃划词翻译。");
-      void executeTranslate("按住快捷键并选取文字，即刻享受丝滑液态玻璃划词翻译。", "auto", "", false);
+      setSourceText("按住快捷键并选取文字，即刻看到译文。");
+      void executeTranslate("按住快捷键并选取文字，即刻看到译文。", "auto", "");
       return;
     }
 
@@ -231,7 +225,7 @@ export const PopupApp: React.FC = () => {
       setTargetMode(mode);
       setCopiedIdx(null);
       setSettingsOpen(false);
-      void executeTranslate(payload.sourceText, mode, payload.sourceApp || "", true);
+      void executeTranslate(payload.sourceText, mode, payload.sourceApp || "");
     });
     const u3 = onStreamChunk((chunk) => {
       const key = `${chunk.engineId}::${chunk.targetLang}`;
@@ -317,7 +311,7 @@ export const PopupApp: React.FC = () => {
 
   const handleQuickTarget = (next: QuickTarget) => {
     setTargetMode(next);
-    void executeTranslate(sourceText, next, sourceApp, false);
+    void executeTranslate(sourceText, next, sourceApp);
   };
 
   const handleClosePopup = useCallback(async () => {
@@ -350,44 +344,18 @@ export const PopupApp: React.FC = () => {
         className="relative overflow-hidden flex flex-col animate-card-in"
         style={{
           borderRadius: "var(--r-card)",
-          background: config.appearance.glassEnabled
-            ? `rgba(var(--card-rgb), ${Math.max(0.82, config.appearance.glassOpacity + 0.48).toFixed(2)})`
-            : "var(--card-solid)",
+          background: "var(--card-solid)",
           border: "1px solid var(--line)",
-          boxShadow: "var(--shadow-popover), var(--glass-inset)",
-          backdropFilter: config.appearance.glassEnabled
-            ? `blur(${Math.max(22, config.appearance.glassBlur)}px) saturate(190%)`
-            : "none",
+          boxShadow: "var(--shadow-popover)",
         }}
       >
-        {/* Subtle Ambient Glow Strip Inside Popup */}
-        <div
-          aria-hidden="true"
-          className="absolute -top-10 -right-10 w-36 h-36 rounded-full blur-3xl pointer-events-none opacity-65"
-          style={{ background: "var(--orb-1)" }}
-        />
-
         {/* Draggable Compact Top Bar (drag region isolated strictly to empty spacer so buttons NEVER misfire) */}
         <div
           className="relative z-10 flex items-center justify-between gap-1.5 px-3.5 py-2.5 select-none"
           style={{ borderBottom: "1px solid var(--line-subtle)" }}
         >
-          <div className="flex items-center gap-1.5 shrink-0">
-            <img
-              src="/assets/app-icon.png"
-              alt="CrystalTranslate"
-              className="w-4 h-4 rounded-[4px] shrink-0"
-            />
-            <span
-              className="text-[11px] font-medium px-1.5 py-0.5 shrink-0 whitespace-nowrap"
-              style={{
-                borderRadius: "var(--r-pill)",
-                background: "var(--accent-soft)",
-                color: "var(--accent-text)",
-              }}
-            >
-              {detectedLabel}
-            </span>
+          <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+            <Tag>{detectedLabel}</Tag>
 
             {/* Instant Target Switch Pills */}
             <div
@@ -412,10 +380,10 @@ export const PopupApp: React.FC = () => {
                     key={pill.id}
                     type="button"
                     onClick={() => handleQuickTarget(pill.id)}
-                    className="px-2 py-0.5 text-[11px] font-medium cursor-pointer transition-all"
+                    className="px-1 min-w-[22px] py-0.5 text-[12px] font-medium cursor-pointer transition-all"
                     style={{
                       borderRadius: "calc(var(--r-pill) - 2px)",
-                      background: active ? "var(--card-solid)" : "transparent",
+                      background: active ? "var(--thumb)" : "transparent",
                       color: active ? "var(--accent-text)" : "var(--text2)",
                       boxShadow: active ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
                     }}
@@ -430,7 +398,7 @@ export const PopupApp: React.FC = () => {
           {/* Dedicated Drag Spacer */}
           <div
             data-tauri-drag-region
-            className="flex-1 self-stretch min-w-[16px] cursor-grab active:cursor-grabbing"
+            className="flex-1 self-stretch min-w-[8px] cursor-grab active:cursor-grabbing"
           />
 
           {/* Quick Settings + Pin + Close Controls */}
@@ -490,7 +458,7 @@ export const PopupApp: React.FC = () => {
           >
             <div className="flex items-center justify-between text-[12px]">
               <span className="font-medium" style={{ color: "var(--text)" }}>
-                全局划词监听开关
+                全局划词翻译
               </span>
               <Switch
                 size="sm"
@@ -500,22 +468,22 @@ export const PopupApp: React.FC = () => {
                   setConfig(next);
                   if (isTauriRuntime()) void setGlobalEnabled(enabled);
                 }}
-                ariaLabel="全局划词监听开关"
+                ariaLabel="全局划词翻译"
               />
             </div>
 
             <div className="flex items-center justify-between text-[12px]">
-              <span style={{ color: "var(--text2)" }}>划词翻译后自动替换原句</span>
+              <span style={{ color: "var(--text2)" }}>划词后直接替换，不弹卡片</span>
               <Switch
                 size="sm"
-                checked={config.trigger.autoReplaceSelection}
-                onChange={(autoReplaceSelection) =>
+                checked={config.trigger.directReplace}
+                onChange={(directReplace) =>
                   persistConfig({
                     ...config,
-                    trigger: { ...config.trigger, autoReplaceSelection },
+                    trigger: { ...config.trigger, directReplace },
                   })
                 }
-                ariaLabel="划词翻译后自动替换原句"
+                ariaLabel="划词后直接替换，不弹卡片"
               />
             </div>
 
@@ -535,31 +503,33 @@ export const PopupApp: React.FC = () => {
             </div>
 
             <div className="flex items-center justify-between text-[12px]">
-              <span style={{ color: "var(--text2)" }}>显示原文预览 / 外部点击自动收起</span>
-              <div className="flex items-center gap-2">
-                <Switch
-                  size="sm"
-                  checked={config.general.popupShowSource}
-                  onChange={(popupShowSource) =>
-                    persistConfig({
-                      ...config,
-                      general: { ...config.general, popupShowSource },
-                    })
-                  }
-                  ariaLabel="显示原文预览"
-                />
-                <Switch
-                  size="sm"
-                  checked={config.general.popupAutoHideOnBlur}
-                  onChange={(popupAutoHideOnBlur) =>
-                    persistConfig({
-                      ...config,
-                      general: { ...config.general, popupAutoHideOnBlur },
-                    })
-                  }
-                  ariaLabel="外部点击自动收起"
-                />
-              </div>
+              <span style={{ color: "var(--text2)" }}>显示原文</span>
+              <Switch
+                size="sm"
+                checked={config.general.popupShowSource}
+                onChange={(popupShowSource) =>
+                  persistConfig({
+                    ...config,
+                    general: { ...config.general, popupShowSource },
+                  })
+                }
+                ariaLabel="显示原文"
+              />
+            </div>
+
+            <div className="flex items-center justify-between text-[12px]">
+              <span style={{ color: "var(--text2)" }}>点击外面自动收起</span>
+              <Switch
+                size="sm"
+                checked={config.general.popupAutoHideOnBlur}
+                onChange={(popupAutoHideOnBlur) =>
+                  persistConfig({
+                    ...config,
+                    general: { ...config.general, popupAutoHideOnBlur },
+                  })
+                }
+                ariaLabel="点击外面自动收起"
+              />
             </div>
 
             {/* Quick Default Target & Engine Switch */}
@@ -568,7 +538,7 @@ export const PopupApp: React.FC = () => {
               style={{ borderTop: "1px solid var(--line-subtle)" }}
             >
               <div className="flex items-center gap-1">
-                <span className="text-[11px]" style={{ color: "var(--text3)" }}>
+                <span className="text-[12px]" style={{ color: "var(--text3)" }}>
                   简中默认:
                 </span>
                 {(
@@ -587,7 +557,7 @@ export const PopupApp: React.FC = () => {
                         routing: { ...config.routing, simplifiedTarget: m.id },
                       })
                     }
-                    className="px-1.5 py-0.5 text-[11px] font-medium cursor-pointer"
+                    className="px-1.5 py-0.5 text-[12px] font-medium cursor-pointer"
                     style={{
                       borderRadius: "6px",
                       background:
@@ -606,7 +576,7 @@ export const PopupApp: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-1">
-                <span className="text-[11px]" style={{ color: "var(--text3)" }}>
+                <span className="text-[12px]" style={{ color: "var(--text3)" }}>
                   引擎:
                 </span>
                 {(
@@ -625,9 +595,9 @@ export const PopupApp: React.FC = () => {
                         ...config,
                         engines: { ...config.engines, primaryEngine: eng.id },
                       });
-                      void executeTranslate(sourceText, targetMode, sourceApp, false);
+                      void executeTranslate(sourceText, targetMode, sourceApp);
                     }}
-                    className="px-1.5 py-0.5 text-[11px] font-medium cursor-pointer"
+                    className="px-1.5 py-0.5 text-[12px] font-medium cursor-pointer"
                     style={{
                       borderRadius: "6px",
                       background:
@@ -651,7 +621,7 @@ export const PopupApp: React.FC = () => {
         {/* Active Replace / Right-Click Undo Strip */}
         {(replaceStage === "replaced" || statusNote) && (
           <div
-            className="relative z-10 px-3.5 py-2 flex items-center justify-between gap-2 text-[11.5px]"
+            className="relative z-10 px-3.5 py-2 flex items-center justify-between gap-2 text-[12px]"
             style={{
               background:
                 replaceStage === "replaced" ? "var(--lavender-soft)" : "var(--success-soft)",
@@ -661,16 +631,18 @@ export const PopupApp: React.FC = () => {
           >
             <span className="font-medium truncate">
               {replaceStage === "replaced"
-                ? config.trigger.rightClickUndoReplace
-                  ? "已替换原句 · 点击鼠标右键即可一键撤回"
-                  : "已替换原句 · 右击本卡或点击右侧按钮撤回"
+                ? config.trigger.undoHotkey
+                  ? `已替换原句 · 按 ${config.trigger.undoHotkey} 撤回`
+                  : config.trigger.rightClickUndoReplace
+                    ? "已替换原句 · 点击鼠标右键即可撤回"
+                    : "已替换原句 · 右击本卡或点击右侧按钮撤回"
                 : statusNote}
             </span>
             {replaceStage === "replaced" && (
               <button
                 type="button"
                 onClick={() => void performUndo()}
-                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold cursor-pointer shrink-0 transition-opacity hover:opacity-85"
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[12px] font-semibold cursor-pointer shrink-0 transition-opacity hover:opacity-85"
                 style={{
                   borderRadius: "var(--r-pill)",
                   background: "var(--card-solid)",
@@ -704,8 +676,8 @@ export const PopupApp: React.FC = () => {
           {loading && Object.keys(streamMap).length > 0 ? (
             Object.entries(streamMap).map(([key, txt]) => (
               <div key={key} className="space-y-1">
-                <div className="text-[11px]" style={{ color: "var(--accent-text)" }}>
-                  流式输出中...
+                <div className="text-[12px]" style={{ color: "var(--accent-text)" }}>
+                  正在输出…
                 </div>
                 <p
                   className="selectable-text leading-relaxed whitespace-pre-wrap"
@@ -733,17 +705,8 @@ export const PopupApp: React.FC = () => {
               >
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className="text-[10.5px] font-medium px-1.5 py-0.5 shrink-0"
-                      style={{
-                        borderRadius: "var(--r-pill)",
-                        background: "var(--accent-soft)",
-                        color: "var(--accent-text)",
-                      }}
-                    >
-                      {item.targetLabel}
-                    </span>
-                    <span className="text-[11px] truncate" style={{ color: "var(--text3)" }}>
+                    <Tag>{item.targetLabel}</Tag>
+                    <span className="text-[12px] truncate" style={{ color: "var(--text3)" }}>
                       {item.engineLabel} · {item.latencyMs}ms
                     </span>
                   </div>
@@ -800,14 +763,14 @@ export const PopupApp: React.FC = () => {
                       {item.translatedText}
                     </p>
                     {item.phonetic && (
-                      <div className="text-[11.5px] mt-1 font-mono" style={{ color: "var(--text3)" }}>
+                      <div className="text-[12px] mt-1 font-mono" style={{ color: "var(--text3)" }}>
                         / {item.phonetic} /
                       </div>
                     )}
                     {item.dictEntries && item.dictEntries.length > 0 && (
                       <div className="mt-1.5 space-y-0.5">
                         {item.dictEntries.map((d) => (
-                          <div key={d.pos} className="text-[11.5px] flex gap-1.5">
+                          <div key={d.pos} className="text-[12px] flex gap-1.5">
                             <span
                               className="font-medium shrink-0"
                               style={{ color: "var(--accent-text)" }}
@@ -824,7 +787,7 @@ export const PopupApp: React.FC = () => {
               </div>
             ))
           ) : (
-            <div className="py-4 text-center type-caption">等待划词触发...</div>
+            <div className="py-4 text-center type-caption">等待划词…</div>
           )}
         </div>
 
@@ -841,7 +804,7 @@ export const PopupApp: React.FC = () => {
                 icon={<Undo2 size={12.5} />}
                 onClick={() => void performUndo()}
               >
-                撤回原句 (右键)
+                撤回原句{config.trigger.undoHotkey && ` (${config.trigger.undoHotkey})`}
               </Button>
             ) : (
               <Button

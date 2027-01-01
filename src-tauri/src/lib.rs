@@ -3,15 +3,18 @@ pub mod config;
 pub mod engines;
 pub mod hook;
 pub mod lang;
+pub mod replace;
 pub mod resources;
 pub mod storage;
 pub mod window;
 
-use crate::config::{load_config, resolve_data_dir, save_config_to_disk, AppConfig};
+use crate::config::{
+    backup_config, load_config, read_changed_config, resolve_data_dir, save_config_to_disk, AppConfig,
+};
 use crate::engines::llm::{probe_ollama_status, OllamaStatus};
 use crate::engines::{run_translation, TranslationResponse};
 use crate::hook::{
-    arm_right_click_undo, disarm_right_click_undo, set_hook_enabled, start_global_hooks,
+    arm_undo, disarm_undo, set_hook_enabled, start_global_hooks,
     update_hook_settings, HookEvent,
 };
 use crate::lang::detect_language;
@@ -33,6 +36,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio::sync::mpsc::unbounded_channel;
 use uuid::Uuid;
@@ -75,6 +79,23 @@ pub struct EngineTestResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PracticeEvent {
+    /// "working", "done" or "failed"
+    pub stage: String,
+    pub message: String,
+}
+
+pub fn emit_practice(app: &AppHandle, stage: &str, message: &str) {
+    let _ = app.emit(
+        "crystal://practice",
+        PracticeEvent {
+            stage: stage.into(),
+            message: message.into(),
+        },
+    );
+}
+
 fn load_tray_icon(active: bool) -> Option<Image<'static>> {
     let bytes: &[u8] = if active {
         include_bytes!("../icons/tray-active.png")
@@ -104,6 +125,27 @@ fn sync_tray_visuals(state: &AppState, enabled: bool) {
         };
         let _ = tray.set_tooltip(Some(tip));
     }
+}
+
+/// A closed window looks like a closed program, so say once that it keeps running
+fn show_tray_hint_once(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let updated = {
+        let mut guard = state.config.write();
+        if guard.general.tray_hint_shown {
+            return;
+        }
+        guard.general.tray_hint_shown = true;
+        let _ = save_config_to_disk(&state.data_dir, &guard);
+        guard.clone()
+    };
+    let _ = app.emit("crystal://config-updated", &updated);
+    let _ = app
+        .notification()
+        .builder()
+        .title("晶译仍在托盘运行")
+        .body("划词翻译继续可用。要完全退出，请右键屏幕右下角的托盘图标，选「彻底退出」。")
+        .show();
 }
 
 fn apply_global_shortcuts(app: &AppHandle, cfg: &AppConfig) {
@@ -137,7 +179,7 @@ fn apply_global_shortcuts(app: &AppHandle, cfg: &AppConfig) {
                 if event.state == ShortcutState::Pressed {
                     let app_inner = app_clone.clone();
                     tauri::async_runtime::spawn(async move {
-                        trigger_capture_and_popup(&app_inner, None, None, "").await;
+                        trigger_capture_and_popup(&app_inner, None, None).await;
                     });
                 }
             });
@@ -149,30 +191,29 @@ async fn trigger_capture_and_popup(
     app: &AppHandle,
     cursor_override: Option<(i32, i32)>,
     target_override: Option<String>,
-    held_key: &str,
-) {
+) -> bool {
     let state = app.state::<AppState>();
     let cfg = state.config.read().clone();
     if !cfg.trigger.enabled {
-        return;
+        return false;
     }
 
-    let held_owned = held_key.to_string();
     let cfg_for_capture = cfg.trigger.clone();
     let captured = tokio::task::spawn_blocking(move || {
-        capture::capture_selected_text(&cfg_for_capture, &held_owned)
+        capture::capture_selected_text(&cfg_for_capture)
     })
     .await
     .ok()
     .flatten();
 
     let Some(cap) = captured else {
-        return;
+        return false;
     };
 
     *state.last_source_hwnd.write() = cap.source_hwnd;
     let (cx, cy) = cursor_override.unwrap_or_else(current_cursor_pos);
     present_popup_with_text(app, cap.text, Some(cap.source_app), target_override, cx, cy);
+    true
 }
 
 fn current_cursor_pos() -> (i32, i32) {
@@ -231,11 +272,51 @@ fn save_config(
     config: AppConfig,
 ) -> Result<AppConfig, String> {
     save_config_to_disk(&state.data_dir, &config)?;
-    *state.config.write() = config.clone();
+    apply_config(&app, &state, &config);
+    Ok(config)
+}
+
+/// Saves the old settings first; the caller then saves the defaults
+#[tauri::command]
+fn backup_settings(state: State<'_, AppState>) -> Result<(), String> {
+    backup_config(&state.data_dir)
+}
+
+/// Pick up settings that the install script writes while the app is running
+fn watch_config_file(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let path = app.state::<AppState>().data_dir.join("config.json");
+        let modified = || std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let mut seen = modified();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let now = modified();
+            if now == seen {
+                continue;
+            }
+            seen = now;
+            let state = app.state::<AppState>();
+            let current = state.config.read().clone();
+            if let Some(config) = read_changed_config(&state.data_dir, &current) {
+                apply_config(&app, &state, &config);
+            }
+        }
+    });
+}
+
+fn apply_config(app: &AppHandle, state: &AppState, config: &AppConfig) {
+    let previous = std::mem::replace(&mut *state.config.write(), config.clone());
+    // Cached translations came from the old engine and language settings
+    let affects_cache = |c: &AppConfig| {
+        serde_json::to_string(&(&c.engines, &c.routing, c.general.save_history)).ok()
+    };
+    if affects_cache(&previous) != affects_cache(config) {
+        state.storage.clear_cache();
+    }
 
     update_hook_settings(&config.trigger);
-    sync_tray_visuals(&state, config.trigger.enabled);
-    apply_global_shortcuts(&app, &config);
+    sync_tray_visuals(state, config.trigger.enabled);
+    apply_global_shortcuts(app, config);
 
     // Sync Windows 11 dark mode DWM polish
     if let Some(main_win) = app.get_webview_window("main") {
@@ -253,9 +334,8 @@ fn save_config(
         let _ = autostart.disable();
     }
 
-    let _ = app.emit("crystal://config-updated", &config);
+    let _ = app.emit("crystal://config-updated", config);
     let _ = app.emit("crystal://enabled-changed", config.trigger.enabled);
-    Ok(config)
 }
 
 #[tauri::command]
@@ -458,13 +538,16 @@ pub struct ReplaceUndoneEvent {
 }
 
 fn perform_undo_last_replace(app: &AppHandle, state: &AppState, via: &str) -> Result<bool, String> {
-    disarm_right_click_undo();
+    disarm_undo();
     let rec = state.last_replace.write().take();
     let Some(record) = rec else {
         return Ok(false);
     };
 
-    capture::clipboard::undo_paste_in_window(record.target_hwnd, &record.original_text)?;
+    // With Ctrl+Z the target application has already undone the change itself
+    if via != "native" {
+        capture::clipboard::undo_paste_in_window(record.target_hwnd, &record.original_text)?;
+    }
     let _ = app.emit(
         "crystal://replace-undone",
         ReplaceUndoneEvent {
@@ -482,16 +565,16 @@ fn replace_selection_with_text(
     translated_text: String,
 ) -> Result<(), String> {
     let target_hwnd = *state.last_source_hwnd.read();
-    let (restore_cb, enable_rc_undo, undo_secs) = {
+    let (restore_cb, undo_secs) = {
         let cfg = state.config.read();
         (
             cfg.trigger.restore_clipboard,
-            cfg.trigger.right_click_undo_replace,
             cfg.trigger.right_click_undo_window_secs,
         )
     };
 
-    capture::clipboard::paste_text_into_window(&translated_text, target_hwnd, restore_cb)?;
+    capture::clipboard::focus_window(target_hwnd);
+    capture::clipboard::paste_text(&translated_text, restore_cb)?;
 
     *state.last_replace.write() = Some(LastReplaceRecord {
         original_text,
@@ -499,9 +582,7 @@ fn replace_selection_with_text(
         target_hwnd,
     });
 
-    if enable_rc_undo {
-        arm_right_click_undo(undo_secs);
-    }
+    arm_undo(undo_secs, target_hwnd);
 
     Ok(())
 }
@@ -523,6 +604,11 @@ fn resize_popup_window(app: AppHandle, width: u32, height: u32) {
     if let Some(popup) = app.get_webview_window("popup") {
         resize_popup_preserve_anchor(&popup, width.clamp(320, 580), height.clamp(120, 540));
     }
+}
+
+#[tauri::command]
+fn set_practice_active(active: bool) {
+    capture::set_practice_active(active);
 }
 
 #[tauri::command]
@@ -571,6 +657,9 @@ fn open_data_folder(state: State<'_, AppState>) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // By default the window framework takes raw keyboard input while our window is focused,
+        // and Windows then stops calling our keyboard hook, so the practice box would not react
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         // 1. Single instance MUST be first
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(main_win) = app.get_webview_window("main") {
@@ -585,17 +674,20 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let default_dir = app
                 .path()
                 .app_config_dir()
                 .unwrap_or_else(|_| PathBuf::from("."));
             let (data_dir, portable_mode) = resolve_data_dir(default_dir);
-            let initial_cfg = load_config(&data_dir);
-            let storage = Arc::new(
-                Storage::open(&data_dir, portable_mode)
-                    .expect("Failed to initialize CrystalTranslate SQLite database"),
-            );
+            let (initial_cfg, config_problem) = load_config(&data_dir);
+            let (storage, storage_problem) = Storage::open_or_recover(&data_dir, portable_mode);
+            let storage = Arc::new(storage);
+            for problem in [config_problem, storage_problem].into_iter().flatten() {
+                eprintln!("[startup] {problem}");
+                let _ = app.notification().builder().title("晶译").body(problem).show();
+            }
 
             // Apply Windows 11 native rounded corners & non-focus-stealing style
             if let Some(main_win) = app.get_webview_window("main") {
@@ -615,6 +707,7 @@ pub fn run() {
                         if st.config.read().general.close_to_tray {
                             let _ = win_clone.hide();
                             api.prevent_close();
+                            show_tray_hint_once(&app_handle_close);
                         }
                     }
                 });
@@ -759,12 +852,17 @@ pub fn run() {
                 last_replace: RwLock::new(None),
             });
 
+            watch_config_file(app.handle().clone());
+
             // Register global shortcuts
             apply_global_shortcuts(app.handle(), &initial_cfg);
 
             // Start dedicated low-level Win32 hook engine
             let (tx, mut rx) = unbounded_channel::<HookEvent>();
             start_global_hooks(&initial_cfg.trigger, tx);
+
+            let engines = initial_cfg.engines.clone();
+            tauri::async_runtime::spawn(async move { engines::online::warm_up(&engines).await });
 
             let app_handle_hook = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -774,17 +872,33 @@ pub fn run() {
                             cursor_x,
                             cursor_y,
                             target_override,
-                            held_key,
+                            ..
                         } => {
                             let app_inner = app_handle_hook.clone();
                             tauri::async_runtime::spawn(async move {
-                                trigger_capture_and_popup(
+                                let st = app_inner.state::<AppState>();
+                                if st.config.read().trigger.direct_replace {
+                                    replace::translate_in_place(&app_inner, target_override).await;
+                                    return;
+                                }
+                                let practising = capture::get_foreground_info().is_self;
+                                let shown = trigger_capture_and_popup(
                                     &app_inner,
                                     Some((cursor_x, cursor_y)),
                                     target_override,
-                                    &held_key,
                                 )
                                 .await;
+                                if practising {
+                                    if shown {
+                                        emit_practice(&app_inner, "done", "");
+                                    } else {
+                                        emit_practice(
+                                            &app_inner,
+                                            "failed",
+                                            "没有取到选中的文字，请先选中再按快捷键",
+                                        );
+                                    }
+                                }
                             });
                         }
                         HookEvent::OutsideClick { x, y } => {
@@ -810,6 +924,20 @@ pub fn run() {
                                 }
                             }
                         }
+                        HookEvent::HotkeyUndo { native } => {
+                            let app_inner = app_handle_hook.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let st = app_inner.state::<AppState>();
+                                let via = if native { "native" } else { "hotkey" };
+                                let _ = perform_undo_last_replace(&app_inner, &st, via);
+                            });
+                        }
+                        HookEvent::SelectionLikely => {
+                            let cfg = app_handle_hook.state::<AppState>().config.read().clone();
+                            tauri::async_runtime::spawn(async move {
+                                engines::online::warm_up(&cfg.engines).await
+                            });
+                        }
                         HookEvent::RightClickUndo => {
                             let app_inner = app_handle_hook.clone();
                             tauri::async_runtime::spawn(async move {
@@ -826,6 +954,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             save_config,
+            backup_settings,
             set_global_enabled,
             translate_text,
             get_history,
@@ -848,6 +977,7 @@ pub fn run() {
             hide_popup_window,
             resize_popup_window,
             set_popup_pinned,
+            set_practice_active,
             open_main_with_text,
             show_demo_popup,
             open_data_folder,

@@ -169,9 +169,9 @@ export function PortalSelect<T extends string = string>({
                   }}
                 >
                   <div className="min-w-0">
-                    <div className="text-[12.5px] font-medium truncate">{opt.label}</div>
+                    <div className="text-[13px] font-medium truncate">{opt.label}</div>
                     {opt.description && (
-                      <div className="text-[11px] truncate mt-0.5" style={{ color: "var(--text3)" }}>
+                      <div className="text-[12px] truncate mt-0.5" style={{ color: "var(--text3)" }}>
                         {opt.description}
                       </div>
                     )}

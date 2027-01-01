@@ -1,6 +1,6 @@
 {
   "name": "crystal-translate",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "CrystalTranslate (晶译) - Global hold-key mouse selection translator for Windows with Crystal Liquid Glass UI",
   "type": "module",

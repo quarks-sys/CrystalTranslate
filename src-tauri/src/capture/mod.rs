@@ -2,6 +2,14 @@ pub mod clipboard;
 pub mod uia;
 
 use crate::config::TriggerConfig;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Our own windows ignore the trigger, except while the practice box has focus
+static PRACTICE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_practice_active(active: bool) {
+    PRACTICE_ACTIVE.store(active, Ordering::SeqCst);
+}
 
 #[derive(Debug, Clone)]
 pub struct ForegroundInfo {
@@ -110,7 +118,7 @@ pub fn get_foreground_info() -> ForegroundInfo {
 
 pub fn should_ignore_foreground(info: &ForegroundInfo, cfg: &TriggerConfig) -> bool {
     if info.is_self {
-        return true;
+        return !PRACTICE_ACTIVE.load(Ordering::SeqCst);
     }
     if cfg.disable_in_fullscreen && info.is_fullscreen {
         return true;
@@ -127,10 +135,25 @@ pub fn should_ignore_foreground(info: &ForegroundInfo, cfg: &TriggerConfig) -> b
     false
 }
 
+/// Pasting here types into a command line and may run it
+pub fn is_terminal(process_name: &str) -> bool {
+    const NAMES: [&str; 10] = [
+        "windowsterminal.exe", "openconsole.exe", "conhost.exe", "cmd.exe", "powershell.exe",
+        "pwsh.exe", "mintty.exe", "wezterm-gui.exe", "alacritty.exe", "tabby.exe",
+    ];
+    NAMES.contains(&process_name.to_lowercase().as_str())
+}
+
+/// Terminals, and editors with a built-in terminal, where Ctrl+C can interrupt a program
+pub fn hosts_terminal(process_name: &str) -> bool {
+    const EDITORS: [&str; 4] = ["code.exe", "cursor.exe", "windsurf.exe", "antigravity.exe"];
+    is_terminal(process_name) || EDITORS.contains(&process_name.to_lowercase().as_str())
+}
+
 /// Two-stage selection capture:
 /// Stage 1: Windows UI Automation (zero clipboard pollution, zero key injection, 2-8ms)
 /// Stage 2: Safe clipboard fallback (neutralize held modifiers -> Ctrl+C -> seq poll -> restore)
-pub fn capture_selected_text(cfg: &TriggerConfig, held_key: &str) -> Option<CaptureResult> {
+pub fn capture_selected_text(cfg: &TriggerConfig) -> Option<CaptureResult> {
     let fg = get_foreground_info();
     if should_ignore_foreground(&fg, cfg) {
         return None;
@@ -153,7 +176,7 @@ pub fn capture_selected_text(cfg: &TriggerConfig, held_key: &str) -> Option<Capt
         }
     }
 
-    if let Some(text) = clipboard::try_get_selected_text_clipboard(cfg.restore_clipboard, held_key) {
+    if let Ok(Some(text)) = clipboard::copy_selection(hosts_terminal(&fg.process_name), cfg.restore_clipboard) {
         let cleaned = text.trim().to_string();
         if !cleaned.is_empty() {
             return Some(CaptureResult {
@@ -166,4 +189,25 @@ pub fn capture_selected_text(cfg: &TriggerConfig, held_key: &str) -> Option<Capt
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_window_only_reacts_while_practising() {
+        let cfg = TriggerConfig::default();
+        let info = ForegroundInfo {
+            hwnd: 1,
+            process_name: "crystal-translate.exe".into(),
+            is_self: true,
+            is_fullscreen: true,
+        };
+        assert!(should_ignore_foreground(&info, &cfg));
+        set_practice_active(true);
+        assert!(!should_ignore_foreground(&info, &cfg));
+        set_practice_active(false);
+        assert!(should_ignore_foreground(&info, &cfg));
+    }
 }

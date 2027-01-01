@@ -1,6 +1,9 @@
+pub mod keys;
+
 use crate::config::TriggerConfig;
+use keys::{is_modifier_vk, parse_combo, supports_tap, KeyCombo, TapTracker};
 use parking_lot::RwLock;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -17,7 +20,13 @@ pub enum HookEvent {
         y: i32,
     },
     EscapePressed,
+    /// Text was probably just selected, so a translation may follow
+    SelectionLikely,
     RightClickUndo,
+    /// `native` means the target application received Ctrl+Z and undoes by itself
+    HotkeyUndo {
+        native: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -30,6 +39,9 @@ pub struct HookSettings {
     pub enable_double_click_select: bool,
     pub drag_min_distance_px: i32,
     pub suppress_alt_menu: bool,
+    pub tap_translate: bool,
+    pub right_click_undo: bool,
+    pub undo_combo: Option<KeyCombo>,
 }
 
 impl From<&TriggerConfig> for HookSettings {
@@ -43,6 +55,9 @@ impl From<&TriggerConfig> for HookSettings {
             enable_double_click_select: cfg.enable_double_click_select,
             drag_min_distance_px: cfg.drag_min_distance_px.max(2),
             suppress_alt_menu: cfg.suppress_alt_menu,
+            tap_translate: cfg.tap_hold_key_translate && supports_tap(&cfg.hold_key),
+            right_click_undo: cfg.right_click_undo_replace,
+            undo_combo: parse_combo(&cfg.undo_hotkey),
         }
     }
 }
@@ -66,7 +81,28 @@ static TRIGGERED_DURING_ALT: AtomicBool = AtomicBool::new(false);
 static TRIGGERED_DURING_CAPS: AtomicBool = AtomicBool::new(false);
 static UNDO_ARMED: AtomicBool = AtomicBool::new(false);
 static UNDO_ARMED_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static UNDO_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
 static SWALLOW_NEXT_RBUTTONUP: AtomicBool = AtomicBool::new(false);
+static SWALLOW_KEYUP_VK: AtomicU32 = AtomicU32::new(0);
+static LAST_LEFT_UP_MS: AtomicU64 = AtomicU64::new(0);
+static LEFT_DOWN_X: AtomicI32 = AtomicI32::new(0);
+static LEFT_DOWN_Y: AtomicI32 = AtomicI32::new(0);
+static INPUT_COUNT: AtomicU64 = AtomicU64::new(0);
+static TAP: TapTracker = TapTracker::new();
+
+/// Counts real key presses and mouse clicks. If it changes while a translation is running,
+/// the selection may be gone and pasting would land in the wrong place.
+pub fn input_count() -> u64 {
+    INPUT_COUNT.load(Ordering::SeqCst)
+}
+
+/// Debug builds can accept simulated keys, so the whole flow can be tested end to end.
+#[cfg(windows)]
+fn accepts_simulated_input() -> bool {
+    static ACCEPT: OnceLock<bool> = OnceLock::new();
+    cfg!(debug_assertions)
+        && *ACCEPT.get_or_init(|| std::env::var_os("CRYSTAL_TEST_INPUT").is_some())
+}
 
 fn current_epoch_ms() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -76,18 +112,19 @@ fn current_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn arm_right_click_undo(window_secs: u64) {
+pub fn arm_undo(window_secs: u64, target_hwnd: isize) {
+    UNDO_TARGET_HWND.store(target_hwnd, Ordering::SeqCst);
     let until = current_epoch_ms().saturating_add(window_secs.clamp(3, 60) * 1000);
     UNDO_ARMED_UNTIL_MS.store(until, Ordering::SeqCst);
     UNDO_ARMED.store(true, Ordering::SeqCst);
 }
 
-pub fn disarm_right_click_undo() {
+pub fn disarm_undo() {
     UNDO_ARMED.store(false, Ordering::SeqCst);
     UNDO_ARMED_UNTIL_MS.store(0, Ordering::SeqCst);
 }
 
-pub fn is_right_click_undo_armed() -> bool {
+pub fn is_undo_armed() -> bool {
     if !UNDO_ARMED.load(Ordering::SeqCst) {
         return false;
     }
@@ -102,6 +139,7 @@ pub fn is_right_click_undo_armed() -> bool {
 pub fn update_hook_settings(cfg: &TriggerConfig) {
     let settings = SETTINGS.get_or_init(|| RwLock::new(HookSettings::from(cfg)));
     *settings.write() = HookSettings::from(cfg);
+    TAP.reset();
     if !cfg.enabled {
         PRIMARY_HELD.store(false, Ordering::SeqCst);
         SECONDARY_HELD.store(false, Ordering::SeqCst);
@@ -149,39 +187,57 @@ fn vk_matches_key(vk: u32, key_name: &str) -> bool {
     }
 }
 
+/// Press an unassigned key and then release Alt. The caller must swallow the real Alt release:
+/// injected input is queued behind it, and Windows opens the menu bar on a lone Alt release.
 #[cfg(windows)]
-fn inject_alt_menu_suppressor() {
+fn release_alt_without_menu(alt_vk: u32) {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
-    const DUMMY_SCANCODE: u16 = 0x00E8;
+    const UNASSIGNED_VK: u16 = 0xE8;
+    let key = |vk: u16, flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: SYNTHETIC_EXTRA_INFO,
+            },
+        },
+    };
+    let alt_flags = if alt_vk == VK_RMENU.0 as u32 {
+        KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY
+    } else {
+        KEYEVENTF_KEYUP
+    };
     let inputs = [
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
-                    wScan: DUMMY_SCANCODE,
-                    dwFlags: KEYEVENTF_SCANCODE,
-                    time: 0,
-                    dwExtraInfo: SYNTHETIC_EXTRA_INFO,
-                },
-            },
-        },
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
-                    wScan: DUMMY_SCANCODE,
-                    dwFlags: KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: SYNTHETIC_EXTRA_INFO,
-                },
-            },
-        },
+        key(UNASSIGNED_VK, KEYBD_EVENT_FLAGS(0)),
+        key(UNASSIGNED_VK, KEYEVENTF_KEYUP),
+        key(alt_vk as u16, alt_flags),
     ];
     unsafe {
         SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     }
+}
+
+#[cfg(windows)]
+fn current_mods() -> u8 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0 };
+    let mut mods = 0;
+    if down(VK_CONTROL) {
+        mods |= keys::MOD_CTRL;
+    }
+    if down(VK_MENU) {
+        mods |= keys::MOD_ALT;
+    }
+    if down(VK_SHIFT) {
+        mods |= keys::MOD_SHIFT;
+    }
+    if down(VK_LWIN) || down(VK_RWIN) {
+        mods |= keys::MOD_WIN;
+    }
+    mods
 }
 
 #[cfg(windows)]
@@ -204,13 +260,19 @@ unsafe extern "system" fn keyboard_hook_proc(
     if n_code >= 0 {
         let kb = *(l_param.0 as *const KBDLLHOOKSTRUCT);
         // Ignore our own injected events (0x10 = LLKHF_INJECTED)
-        if kb.dwExtraInfo == SYNTHETIC_EXTRA_INFO || (kb.flags.0 & 0x10) != 0 {
+        if kb.dwExtraInfo == SYNTHETIC_EXTRA_INFO
+            || (kb.flags.0 & 0x10) != 0 && !accepts_simulated_input()
+        {
             return CallNextHookEx(None, n_code, w_param, l_param);
         }
 
         let msg = w_param.0 as u32;
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+
+        if is_down && !is_modifier_vk(kb.vkCode) {
+            INPUT_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
 
         // Always allow Esc to dismiss the floating popup globally even when unfocused
         if is_down && kb.vkCode == 0x1B && crate::window::popup::is_popup_visible() {
@@ -223,20 +285,37 @@ unsafe extern "system" fn keyboard_hook_proc(
             let cfg = lock.read();
             if cfg.enabled {
                 if is_down || is_up {
-                    // Disarm right-click undo if user resumes normal typing (non-modifier keydown)
-                    if is_down && UNDO_ARMED.load(Ordering::SeqCst) {
-                        use windows::Win32::UI::Input::KeyboardAndMouse::*;
-                        let is_modifier = kb.vkCode == VK_LMENU.0 as u32
-                            || kb.vkCode == VK_RMENU.0 as u32
-                            || kb.vkCode == VK_MENU.0 as u32
-                            || kb.vkCode == VK_LCONTROL.0 as u32
-                            || kb.vkCode == VK_RCONTROL.0 as u32
-                            || kb.vkCode == VK_CONTROL.0 as u32
-                            || kb.vkCode == VK_LSHIFT.0 as u32
-                            || kb.vkCode == VK_RSHIFT.0 as u32
-                            || kb.vkCode == VK_SHIFT.0 as u32;
-                        if !is_modifier {
-                            disarm_right_click_undo();
+                    // Finish a custom undo shortcut whose key press was swallowed
+                    if is_up
+                        && kb.vkCode != 0
+                        && SWALLOW_KEYUP_VK
+                            .compare_exchange(kb.vkCode, 0, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                    {
+                        return windows::Win32::Foundation::LRESULT(1);
+                    }
+
+                    let mods = if is_down { current_mods() } else { 0 };
+                    if is_down && !is_modifier_vk(kb.vkCode) && is_undo_armed() {
+                        // Only the window that was just changed reacts; elsewhere the key is normal
+                        let combo = cfg
+                            .undo_combo
+                            .filter(|c| c.vk == kb.vkCode && c.mods == mods)
+                            .filter(|_| {
+                                GetForegroundWindow().0 as isize
+                                    == UNDO_TARGET_HWND.load(Ordering::SeqCst)
+                            });
+                        // Any other key means the user resumed typing
+                        disarm_undo();
+                        if let Some(combo) = combo {
+                            let native = combo.is_native_undo();
+                            if let Some(tx) = SENDER.get() {
+                                let _ = tx.send(HookEvent::HotkeyUndo { native });
+                            }
+                            if !native {
+                                SWALLOW_KEYUP_VK.store(kb.vkCode, Ordering::SeqCst);
+                                return windows::Win32::Foundation::LRESULT(1);
+                            }
                         }
                     }
 
@@ -244,14 +323,38 @@ unsafe extern "system" fn keyboard_hook_proc(
                     let match_secondary = cfg.secondary_hold_key != "none"
                         && vk_matches_key(kb.vkCode, &cfg.secondary_hold_key);
 
+                    if !match_primary && is_down {
+                        TAP.other_key_down(kb.vkCode, mods);
+                    }
+
                     if match_primary {
-                        PRIMARY_HELD.store(is_down, Ordering::SeqCst);
+                        let was_held = PRIMARY_HELD.swap(is_down, Ordering::SeqCst);
+                        if is_down && !was_held {
+                            TAP.trigger_down(now_ms(), mods);
+                        }
                         if is_up {
-                            if (cfg.hold_key == "alt" || cfg.hold_key == "right_alt")
-                                && cfg.suppress_alt_menu
+                            let is_alt = cfg.hold_key == "alt" || cfg.hold_key == "right_alt";
+                            if TAP.trigger_up(now_ms()) && cfg.tap_translate {
+                                let mut pt = windows::Win32::Foundation::POINT::default();
+                                let _ = GetCursorPos(&mut pt);
+                                if let Some(tx) = SENDER.get() {
+                                    let _ = tx.send(HookEvent::SelectionTriggered {
+                                        cursor_x: pt.x,
+                                        cursor_y: pt.y,
+                                        target_override: None,
+                                        held_key: cfg.hold_key.clone(),
+                                    });
+                                }
+                                if is_alt {
+                                    TRIGGERED_DURING_ALT.store(true, Ordering::SeqCst);
+                                }
+                            }
+                            if is_alt
                                 && TRIGGERED_DURING_ALT.swap(false, Ordering::SeqCst)
+                                && cfg.suppress_alt_menu
                             {
-                                inject_alt_menu_suppressor();
+                                release_alt_without_menu(kb.vkCode);
+                                return windows::Win32::Foundation::LRESULT(1);
                             }
                             if cfg.hold_key == "caps_lock"
                                 && TRIGGERED_DURING_CAPS.swap(false, Ordering::SeqCst)
@@ -270,7 +373,8 @@ unsafe extern "system" fn keyboard_hook_proc(
                             && cfg.suppress_alt_menu
                             && TRIGGERED_DURING_ALT.swap(false, Ordering::SeqCst)
                         {
-                            inject_alt_menu_suppressor();
+                            release_alt_without_menu(kb.vkCode);
+                            return windows::Win32::Foundation::LRESULT(1);
                         }
                     }
                 }
@@ -325,8 +429,9 @@ unsafe extern "system" fn mouse_hook_proc(
         }
 
         // Intercept a single right-click immediately after in-place replace to perform 1-click undo
-        if msg == WM_RBUTTONDOWN && is_right_click_undo_armed() {
-            disarm_right_click_undo();
+        let right_click_undo = SETTINGS.get().is_some_and(|s| s.read().right_click_undo);
+        if msg == WM_RBUTTONDOWN && right_click_undo && is_undo_armed() {
+            disarm_undo();
             SWALLOW_NEXT_RBUTTONUP.store(true, Ordering::SeqCst);
             if let Some(tx) = SENDER.get() {
                 let _ = tx.send(HookEvent::RightClickUndo);
@@ -335,6 +440,13 @@ unsafe extern "system" fn mouse_hook_proc(
         }
         if msg == WM_RBUTTONUP && SWALLOW_NEXT_RBUTTONUP.swap(false, Ordering::SeqCst) {
             return windows::Win32::Foundation::LRESULT(1);
+        }
+
+        if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
+            INPUT_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+        if msg != WM_MOUSEMOVE {
+            TAP.mouse_activity();
         }
 
         // Notify popup dismiss logic on any outside mouse button press
@@ -356,6 +468,8 @@ unsafe extern "system" fn mouse_hook_proc(
 
                 match msg {
                     WM_LBUTTONDOWN => {
+                        LEFT_DOWN_X.store(ms.pt.x, Ordering::SeqCst);
+                        LEFT_DOWN_Y.store(ms.pt.y, Ordering::SeqCst);
                         if any_held {
                             DRAGGING.store(true, Ordering::SeqCst);
                             DRAG_WAS_SECONDARY
@@ -365,6 +479,20 @@ unsafe extern "system" fn mouse_hook_proc(
                         }
                     }
                     WM_LBUTTONUP => {
+                        // A drag or double-click probably selected text; a plain click clears it
+                        let moved = (ms.pt.x - LEFT_DOWN_X.load(Ordering::SeqCst)).abs()
+                            + (ms.pt.y - LEFT_DOWN_Y.load(Ordering::SeqCst)).abs();
+                        let double = now_ms()
+                            .saturating_sub(LAST_LEFT_UP_MS.swap(now_ms(), Ordering::SeqCst))
+                            <= 480;
+                        let selected = moved >= cfg.drag_min_distance_px || double;
+                        TAP.left_click_finished(selected);
+                        if selected {
+                            if let Some(tx) = SENDER.get() {
+                                let _ = tx.send(HookEvent::SelectionLikely);
+                            }
+                        }
+
                         if DRAGGING.swap(false, Ordering::SeqCst) {
                             let sx = DRAG_START_X.load(Ordering::SeqCst);
                             let sy = DRAG_START_Y.load(Ordering::SeqCst);

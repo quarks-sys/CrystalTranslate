@@ -7,8 +7,10 @@ import {
   isTauriRuntime,
   upsertGlossaryItem,
 } from "../lib/tauriApi";
+import { formatLang } from "../lib/defaults";
 import { Button } from "../components/ui/Button";
 import { PortalSelect } from "../components/ui/PortalSelect";
+import { Tag } from "../components/ui/Tag";
 import { EmptyState } from "../components/ui/EmptyState";
 
 interface GlossaryPageProps {
@@ -96,34 +98,29 @@ export const GlossaryPage: React.FC<GlossaryPageProps> = ({
   };
 
   return (
-    <div className="space-y-5 pb-6">
-      <div>
-        <h1 className="type-page-title">收藏与自定义术语库</h1>
-        <p className="type-caption mt-0.5">
-          自定义专有名词、产品名称或行业词汇；将在离线 OpenCC 与 AI 大模型翻译时自动强制生效
-        </p>
+    <div className="space-y-4 pb-6">
+      <div className="pb-2">
+        <h1 className="type-page-title">术语库</h1>
+        <p className="type-body mt-1">规定某个词必须怎么翻译，例如人名、产品名</p>
       </div>
 
       {/* Add Term Form */}
-      <form onSubmit={handleAdd} className="crystal-surface p-5 space-y-3.5">
-        <div className="flex items-center gap-2">
-          <BookMarked size={15} style={{ color: "var(--accent-text)" }} />
-          <h2 className="type-section-title">新增术语映射</h2>
-        </div>
+      <form onSubmit={handleAdd} className="crystal-surface px-5 py-4 space-y-3">
+        <h2 className="type-section-title">添加术语</h2>
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <input
             type="text"
             value={sourceTerm}
             onChange={(e) => setSourceTerm(e.target.value)}
-            placeholder="原文术语（如：液态玻璃）"
+            placeholder="原文，如 液态玻璃"
             className="crystal-input"
           />
           <input
             type="text"
             value={targetTerm}
             onChange={(e) => setTargetTerm(e.target.value)}
-            placeholder="指定译文（如：Liquid Glass）"
+            placeholder="译文，如 Liquid Glass"
             className="crystal-input"
           />
           <PortalSelect
@@ -157,7 +154,7 @@ export const GlossaryPage: React.FC<GlossaryPageProps> = ({
           <EmptyState
             icon={<BookMarked size={20} />}
             title="术语库还是空的"
-            description="添加项目专有名词、人名或地区惯用词后，翻译引擎将始终按照你的规范输出"
+            description="添加后，翻译时会按你写的来"
             actions={
               <Button
                 variant="secondary"
@@ -178,29 +175,19 @@ export const GlossaryPage: React.FC<GlossaryPageProps> = ({
             {items.map((item) => (
               <div
                 key={item.id}
-                className="px-5 py-3 flex items-center justify-between gap-4 transition-colors hover:bg-[color-mix(in_srgb,var(--text)_3.5%,transparent)]"
-                style={{ borderBottom: "1px solid var(--line-subtle)" }}
+                className="setting-row px-5 py-3 flex items-center justify-between gap-4 transition-colors hover:bg-[color-mix(in_srgb,var(--text)_3.5%,transparent)]"
               >
                 <div className="flex flex-wrap items-center gap-3 min-w-0">
-                  <span className="text-[13px] font-semibold" style={{ color: "var(--text)" }}>
+                  <span className="text-[14px]" style={{ color: "var(--text2)" }}>
                     {item.sourceTerm}
                   </span>
                   <span className="text-[12px]" style={{ color: "var(--text3)" }}>
                     →
                   </span>
-                  <span className="text-[13px] font-semibold" style={{ color: "var(--accent-text)" }}>
+                  <span className="text-[14px] font-semibold" style={{ color: "var(--text)" }}>
                     {item.targetTerm}
                   </span>
-                  <span
-                    className="text-[11px] px-2 py-0.5"
-                    style={{
-                      borderRadius: "var(--r-pill)",
-                      background: "var(--accent-soft)",
-                      color: "var(--accent-text)",
-                    }}
-                  >
-                    {item.targetLang === "all" ? "全语种" : item.targetLang}
-                  </span>
+                  <Tag>{formatLang(item.targetLang)}</Tag>
                   {item.note && (
                     <span className="text-[12px]" style={{ color: "var(--text3)" }}>
                       {item.note}
@@ -214,6 +201,7 @@ export const GlossaryPage: React.FC<GlossaryPageProps> = ({
                   className="w-7 h-7 flex items-center justify-center cursor-pointer hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                   style={{ borderRadius: "var(--r-pill)", color: "var(--text3)" }}
                   title="删除术语"
+                  aria-label="删除术语"
                 >
                   <Trash2 size={13} />
                 </button>
