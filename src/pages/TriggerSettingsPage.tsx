@@ -18,11 +18,15 @@ import {
   TargetLang,
   TraditionalVariant,
 } from "../lib/types";
-import { HOLD_KEY_OPTIONS } from "../lib/defaults";
+import { formatHoldKeyLabel, HOLD_KEY_OPTIONS } from "../lib/defaults";
 import { SettingToggleRow } from "../components/ui/Switch";
 import { PortalSelect } from "../components/ui/PortalSelect";
 import { SegmentedControl } from "../components/ui/SegmentedControl";
 import { Button } from "../components/ui/Button";
+import { HotkeyInput } from "../components/ui/HotkeyInput";
+
+const COMMON_SHORTCUTS = ["C", "V", "X", "A", "S", "Y", "F", "P", "N", "W", "T"].map((k) => `Ctrl+${k}`);
+const TAP_KEYS: HoldTriggerKey[] = ["alt", "right_alt", "ctrl", "right_ctrl"];
 
 interface TriggerSettingsPageProps {
   config: AppConfig;
@@ -48,6 +52,18 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
       routing: { ...config.routing, ...partial },
     });
   };
+
+  const checkHotkey = (field: "undoHotkey" | "selectThenHotkey" | "globalToggleHotkey") =>
+    (next: string): string | null => {
+      if (COMMON_SHORTCUTS.includes(next)) return `${next} 是常用快捷键，请换一个`;
+      if (next === "Ctrl+Z" && field !== "undoHotkey") return "Ctrl+Z 要留给撤回，请换一个";
+      const taken = (["undoHotkey", "selectThenHotkey", "globalToggleHotkey"] as const).some(
+        (f) => f !== field && config.trigger[f] === next
+      );
+      return taken ? `${next} 已被本页另一个快捷键使用` : null;
+    };
+  const holdKeyLabel = formatHoldKeyLabel(config.trigger.holdKey);
+  const canTap = TAP_KEYS.includes(config.trigger.holdKey);
 
   const addBlacklist = () => {
     const clean = newBlacklistProc.trim();
@@ -160,6 +176,15 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
             checked={config.trigger.suppressAltMenu}
             onChange={(suppressAltMenu) => patchTrigger({ suppressAltMenu })}
           />
+          {canTap && (
+            <SettingToggleRow
+              icon={<Keyboard size={15} />}
+              title={`先选中文字，再单按一下 ${holdKeyLabel} 翻译`}
+              description="刚选过文字才生效，组合键（如 Alt+Tab）和长按不会触发"
+              checked={config.trigger.tapHoldKeyTranslate}
+              onChange={(tapHoldKeyTranslate) => patchTrigger({ tapHoldKeyTranslate })}
+            />
+          )}
           <SettingToggleRow
             icon={<Keyboard size={15} />}
             tone="lavender"
@@ -186,26 +211,33 @@ export const TriggerSettingsPage: React.FC<TriggerSettingsPageProps> = ({
           />
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+          <div className="space-y-1.5">
+            <label className="type-label block">撤回替换快捷键</label>
+            <HotkeyInput
+              ariaLabel="撤回替换快捷键"
+              value={config.trigger.undoHotkey}
+              onChange={(undoHotkey) => patchTrigger({ undoHotkey })}
+              validate={checkHotkey("undoHotkey")}
+            />
+          </div>
           <div className="space-y-1.5">
             <label className="type-label block">全局启停切换热键</label>
-            <input
-              type="text"
+            <HotkeyInput
+              ariaLabel="全局启停切换热键"
               value={config.trigger.globalToggleHotkey}
-              onChange={(e) => patchTrigger({ globalToggleHotkey: e.target.value })}
-              placeholder="如 Ctrl+Alt+T"
-              className="crystal-input font-mono"
+              onChange={(globalToggleHotkey) => patchTrigger({ globalToggleHotkey })}
+              validate={checkHotkey("globalToggleHotkey")}
             />
           </div>
           <div className="space-y-1.5">
             <label className="type-label block">先选词后翻译热键</label>
-            <input
-              type="text"
+            <HotkeyInput
+              ariaLabel="先选词后翻译热键"
               disabled={!config.trigger.enableSelectThenHotkey}
               value={config.trigger.selectThenHotkey}
-              onChange={(e) => patchTrigger({ selectThenHotkey: e.target.value })}
-              placeholder="如 Alt+Q"
-              className="crystal-input font-mono"
+              onChange={(selectThenHotkey) => patchTrigger({ selectThenHotkey })}
+              validate={checkHotkey("selectThenHotkey")}
             />
           </div>
           <div className="space-y-1.5">

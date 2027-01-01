@@ -11,7 +11,7 @@ use crate::config::{load_config, resolve_data_dir, save_config_to_disk, AppConfi
 use crate::engines::llm::{probe_ollama_status, OllamaStatus};
 use crate::engines::{run_translation, TranslationResponse};
 use crate::hook::{
-    arm_right_click_undo, disarm_right_click_undo, set_hook_enabled, start_global_hooks,
+    arm_undo, disarm_undo, set_hook_enabled, start_global_hooks,
     update_hook_settings, HookEvent,
 };
 use crate::lang::detect_language;
@@ -137,7 +137,7 @@ fn apply_global_shortcuts(app: &AppHandle, cfg: &AppConfig) {
                 if event.state == ShortcutState::Pressed {
                     let app_inner = app_clone.clone();
                     tauri::async_runtime::spawn(async move {
-                        trigger_capture_and_popup(&app_inner, None, None, "").await;
+                        trigger_capture_and_popup(&app_inner, None, None).await;
                     });
                 }
             });
@@ -149,7 +149,6 @@ async fn trigger_capture_and_popup(
     app: &AppHandle,
     cursor_override: Option<(i32, i32)>,
     target_override: Option<String>,
-    held_key: &str,
 ) {
     let state = app.state::<AppState>();
     let cfg = state.config.read().clone();
@@ -157,10 +156,9 @@ async fn trigger_capture_and_popup(
         return;
     }
 
-    let held_owned = held_key.to_string();
     let cfg_for_capture = cfg.trigger.clone();
     let captured = tokio::task::spawn_blocking(move || {
-        capture::capture_selected_text(&cfg_for_capture, &held_owned)
+        capture::capture_selected_text(&cfg_for_capture)
     })
     .await
     .ok()
@@ -458,13 +456,16 @@ pub struct ReplaceUndoneEvent {
 }
 
 fn perform_undo_last_replace(app: &AppHandle, state: &AppState, via: &str) -> Result<bool, String> {
-    disarm_right_click_undo();
+    disarm_undo();
     let rec = state.last_replace.write().take();
     let Some(record) = rec else {
         return Ok(false);
     };
 
-    capture::clipboard::undo_paste_in_window(record.target_hwnd, &record.original_text)?;
+    // With Ctrl+Z the target application has already undone the change itself
+    if via != "native" {
+        capture::clipboard::undo_paste_in_window(record.target_hwnd, &record.original_text)?;
+    }
     let _ = app.emit(
         "crystal://replace-undone",
         ReplaceUndoneEvent {
@@ -482,11 +483,10 @@ fn replace_selection_with_text(
     translated_text: String,
 ) -> Result<(), String> {
     let target_hwnd = *state.last_source_hwnd.read();
-    let (restore_cb, enable_rc_undo, undo_secs) = {
+    let (restore_cb, undo_secs) = {
         let cfg = state.config.read();
         (
             cfg.trigger.restore_clipboard,
-            cfg.trigger.right_click_undo_replace,
             cfg.trigger.right_click_undo_window_secs,
         )
     };
@@ -499,9 +499,7 @@ fn replace_selection_with_text(
         target_hwnd,
     });
 
-    if enable_rc_undo {
-        arm_right_click_undo(undo_secs);
-    }
+    arm_undo(undo_secs, target_hwnd);
 
     Ok(())
 }
@@ -774,7 +772,7 @@ pub fn run() {
                             cursor_x,
                             cursor_y,
                             target_override,
-                            held_key,
+                            ..
                         } => {
                             let app_inner = app_handle_hook.clone();
                             tauri::async_runtime::spawn(async move {
@@ -782,7 +780,6 @@ pub fn run() {
                                     &app_inner,
                                     Some((cursor_x, cursor_y)),
                                     target_override,
-                                    &held_key,
                                 )
                                 .await;
                             });
@@ -809,6 +806,14 @@ pub fn run() {
                                     hide_popup(&popup);
                                 }
                             }
+                        }
+                        HookEvent::HotkeyUndo { native } => {
+                            let app_inner = app_handle_hook.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let st = app_inner.state::<AppState>();
+                                let via = if native { "native" } else { "hotkey" };
+                                let _ = perform_undo_last_replace(&app_inner, &st, via);
+                            });
                         }
                         HookEvent::RightClickUndo => {
                             let app_inner = app_handle_hook.clone();

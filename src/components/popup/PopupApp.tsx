@@ -99,7 +99,7 @@ export const PopupApp: React.FC = () => {
         }
       } else {
         setReplaceStage("replaced");
-        flashNote("预览模式：已模拟替换原句，点右键即可撤回");
+        flashNote("预览模式：已模拟替换原句");
       }
     },
     [flashNote]
@@ -119,7 +119,7 @@ export const PopupApp: React.FC = () => {
       }
     } else {
       setReplaceStage("undone");
-      flashNote("预览模式：已右键撤回并恢复原句");
+      flashNote("预览模式：已撤回并恢复原句");
     }
   }, [replaceStage, flashNote]);
 
@@ -661,9 +661,11 @@ export const PopupApp: React.FC = () => {
           >
             <span className="font-medium truncate">
               {replaceStage === "replaced"
-                ? config.trigger.rightClickUndoReplace
-                  ? "已替换原句 · 点击鼠标右键即可一键撤回"
-                  : "已替换原句 · 右击本卡或点击右侧按钮撤回"
+                ? config.trigger.undoHotkey
+                  ? `已替换原句 · 按 ${config.trigger.undoHotkey} 撤回`
+                  : config.trigger.rightClickUndoReplace
+                    ? "已替换原句 · 点击鼠标右键即可撤回"
+                    : "已替换原句 · 右击本卡或点击右侧按钮撤回"
                 : statusNote}
             </span>
             {replaceStage === "replaced" && (
@@ -841,7 +843,7 @@ export const PopupApp: React.FC = () => {
                 icon={<Undo2 size={12.5} />}
                 onClick={() => void performUndo()}
               >
-                撤回原句 (右键)
+                撤回原句{config.trigger.undoHotkey && ` (${config.trigger.undoHotkey})`}
               </Button>
             ) : (
               <Button

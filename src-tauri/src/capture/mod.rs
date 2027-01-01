@@ -127,10 +127,20 @@ pub fn should_ignore_foreground(info: &ForegroundInfo, cfg: &TriggerConfig) -> b
     false
 }
 
+/// Terminals, and editors with a built-in terminal, where Ctrl+C can interrupt a program
+fn hosts_terminal(process_name: &str) -> bool {
+    const NAMES: [&str; 14] = [
+        "windowsterminal.exe", "openconsole.exe", "conhost.exe", "cmd.exe", "powershell.exe",
+        "pwsh.exe", "mintty.exe", "wezterm-gui.exe", "alacritty.exe", "tabby.exe", "code.exe",
+        "cursor.exe", "windsurf.exe", "antigravity.exe",
+    ];
+    NAMES.contains(&process_name.to_lowercase().as_str())
+}
+
 /// Two-stage selection capture:
 /// Stage 1: Windows UI Automation (zero clipboard pollution, zero key injection, 2-8ms)
 /// Stage 2: Safe clipboard fallback (neutralize held modifiers -> Ctrl+C -> seq poll -> restore)
-pub fn capture_selected_text(cfg: &TriggerConfig, held_key: &str) -> Option<CaptureResult> {
+pub fn capture_selected_text(cfg: &TriggerConfig) -> Option<CaptureResult> {
     let fg = get_foreground_info();
     if should_ignore_foreground(&fg, cfg) {
         return None;
@@ -153,7 +163,10 @@ pub fn capture_selected_text(cfg: &TriggerConfig, held_key: &str) -> Option<Capt
         }
     }
 
-    if let Some(text) = clipboard::try_get_selected_text_clipboard(cfg.restore_clipboard, held_key) {
+    if let Some(text) = clipboard::try_get_selected_text_clipboard(
+        cfg.restore_clipboard,
+        hosts_terminal(&fg.process_name),
+    ) {
         let cleaned = text.trim().to_string();
         if !cleaned.is_empty() {
             return Some(CaptureResult {

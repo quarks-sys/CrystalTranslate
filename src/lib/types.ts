@@ -88,6 +88,8 @@ export interface TriggerConfig {
   captureMethod: "uia_then_clipboard" | "clipboard_only";
   restoreClipboard: boolean;
   autoReplaceSelection: boolean;
+  tapHoldKeyTranslate: boolean;
+  undoHotkey: string;
   rightClickUndoReplace: boolean;
   rightClickUndoWindowSecs: number;
   blacklistProcesses: string[];

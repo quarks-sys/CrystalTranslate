@@ -2,7 +2,8 @@ use crate::hook::SYNTHETIC_EXTRA_INFO;
 
 /// Stage 2: Safe clipboard fallback with modifier neutralization,
 /// Win32 GetClipboardSequenceNumber polling, and automatic clipboard restoration.
-pub fn try_get_selected_text_clipboard(restore_clipboard: bool, _held_key: &str) -> Option<String> {
+/// `use_ctrl_insert` copies with Ctrl+Insert, because Ctrl+C would interrupt programs in a terminal.
+pub fn try_get_selected_text_clipboard(restore_clipboard: bool, use_ctrl_insert: bool) -> Option<String> {
     #[cfg(windows)]
     {
         use arboard::Clipboard;
@@ -70,11 +71,16 @@ pub fn try_get_selected_text_clipboard(restore_clipboard: bool, _held_key: &str)
                 std::thread::sleep(std::time::Duration::from_millis(12));
             }
 
-            // Send clean Ctrl+C
+            // Send clean Ctrl+C (or Ctrl+Insert)
+            let (copy_key, copy_flags) = if use_ctrl_insert {
+                (VK_INSERT, KEYEVENTF_EXTENDEDKEY)
+            } else {
+                (VK_C, KEYBD_EVENT_FLAGS(0))
+            };
             let copy_inputs = [
                 make_key_input(VK_CONTROL, KEYBD_EVENT_FLAGS(0)),
-                make_key_input(VK_C, KEYBD_EVENT_FLAGS(0)),
-                make_key_input(VK_C, KEYEVENTF_KEYUP),
+                make_key_input(copy_key, copy_flags),
+                make_key_input(copy_key, copy_flags | KEYEVENTF_KEYUP),
                 make_key_input(VK_CONTROL, KEYEVENTF_KEYUP),
             ];
             SendInput(&copy_inputs, std::mem::size_of::<INPUT>() as i32);
@@ -217,6 +223,21 @@ pub fn undo_paste_in_window(target_hwnd: isize, original_text: &str) -> Result<(
                 let _ = SetForegroundWindow(target);
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
+        }
+
+        // A custom undo shortcut may still be held: Alt or Shift would change Ctrl+Z
+        let mut prep = Vec::new();
+        for vk in [VK_LMENU, VK_RMENU, VK_LSHIFT, VK_RSHIFT] {
+            if (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0 {
+                prep.push(make_key_input(vk, KEYEVENTF_KEYUP));
+            }
+        }
+        if !prep.is_empty() {
+            // Unassigned key first, so releasing Alt does not open the menu bar
+            prep.insert(0, make_key_input(VIRTUAL_KEY(0xE8), KEYBD_EVENT_FLAGS(0)));
+            prep.insert(1, make_key_input(VIRTUAL_KEY(0xE8), KEYEVENTF_KEYUP));
+            SendInput(&prep, std::mem::size_of::<INPUT>() as i32);
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
 
         let undo_inputs = [

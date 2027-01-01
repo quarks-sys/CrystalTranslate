@@ -1,0 +1,205 @@
+//! Pure key logic used by the low-level hook: shortcut parsing and tap-to-translate detection.
+
+pub const MOD_CTRL: u8 = 1;
+pub const MOD_ALT: u8 = 2;
+pub const MOD_SHIFT: u8 = 4;
+pub const MOD_WIN: u8 = 8;
+
+const TAP_MAX_MS: u64 = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyCombo {
+    pub mods: u8,
+    pub vk: u32,
+}
+
+impl KeyCombo {
+    /// The target application already undoes on Ctrl+Z, so it must receive the key itself.
+    pub fn is_native_undo(&self) -> bool {
+        self.mods == MOD_CTRL && self.vk == 0x5A
+    }
+}
+
+/// Parse "Ctrl+Shift+Z" / "Alt+F4" style text. Returns None when empty or unusable.
+pub fn parse_combo(text: &str) -> Option<KeyCombo> {
+    let mut mods = 0;
+    let mut vk = None;
+    for part in text.split('+').map(|p| p.trim().to_ascii_uppercase()) {
+        match part.as_str() {
+            "CTRL" | "CONTROL" => mods |= MOD_CTRL,
+            "ALT" => mods |= MOD_ALT,
+            "SHIFT" => mods |= MOD_SHIFT,
+            "WIN" | "SUPER" => mods |= MOD_WIN,
+            key => {
+                if vk.replace(key_to_vk(key)?).is_some() {
+                    return None;
+                }
+            }
+        }
+    }
+    let vk = vk?;
+    let is_function_key = (0x70..=0x87).contains(&vk);
+    if mods & !MOD_SHIFT == 0 && !is_function_key {
+        return None; // would hijack ordinary typing
+    }
+    Some(KeyCombo { mods, vk })
+}
+
+fn key_to_vk(key: &str) -> Option<u32> {
+    let bytes = key.as_bytes();
+    if bytes.len() == 1 && bytes[0].is_ascii_alphanumeric() {
+        return Some(bytes[0] as u32);
+    }
+    let n: u32 = key.strip_prefix('F')?.parse().ok()?;
+    (1..=24).contains(&n).then(|| 0x6F + n)
+}
+
+pub fn is_modifier_vk(vk: u32) -> bool {
+    matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
+}
+
+/// Keys whose lone tap has no typing side effect, so a tap may mean "translate".
+pub fn supports_tap(hold_key: &str) -> bool {
+    matches!(hold_key, "alt" | "right_alt" | "ctrl" | "right_ctrl")
+}
+
+/// Remembers whether text was probably just selected, and whether the trigger key
+/// was tapped alone. Without a recent selection a tap keeps its normal meaning.
+#[derive(Debug, Default)]
+pub struct TapTracker {
+    selection_likely: bool,
+    down_at: Option<u64>,
+}
+
+impl TapTracker {
+    pub const fn new() -> Self {
+        Self { selection_likely: false, down_at: None }
+    }
+
+    pub fn trigger_down(&mut self, now_ms: u64, mods_before: u8) {
+        self.down_at = (mods_before == 0).then_some(now_ms);
+    }
+
+    /// Returns true when this release completes a translate tap.
+    pub fn trigger_up(&mut self, now_ms: u64) -> bool {
+        let down_at = self.down_at.take();
+        self.selection_likely
+            && down_at.is_some_and(|t| now_ms.saturating_sub(t) <= TAP_MAX_MS)
+    }
+
+    pub fn other_key_down(&mut self, vk: u32, mods: u8) {
+        self.down_at = None;
+        if is_modifier_vk(vk) {
+            return;
+        }
+        let navigation = (0x21..=0x28).contains(&vk); // PageUp..Down, End, Home, arrows
+        if mods & MOD_SHIFT != 0 && navigation || mods == MOD_CTRL && vk == 0x41 {
+            self.selection_likely = true;
+        } else if mods == MOD_CTRL && vk == 0x43 || mods & (MOD_ALT | MOD_WIN) != 0 {
+            // Copying or a system shortcut leaves the selection alone
+        } else {
+            self.selection_likely = false;
+        }
+    }
+
+    pub fn mouse_activity(&mut self) {
+        self.down_at = None;
+    }
+
+    pub fn left_click_finished(&mut self, selected: bool) {
+        self.down_at = None;
+        self.selection_likely = selected;
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_combos() {
+        let z = parse_combo("Ctrl+Z").unwrap();
+        assert_eq!(z, KeyCombo { mods: MOD_CTRL, vk: 0x5A });
+        assert!(z.is_native_undo());
+        let other = parse_combo(" ctrl + shift + 1 ").unwrap();
+        assert_eq!(other, KeyCombo { mods: MOD_CTRL | MOD_SHIFT, vk: 0x31 });
+        assert!(!other.is_native_undo());
+        assert_eq!(parse_combo("F2").unwrap().vk, 0x71);
+        assert_eq!(parse_combo("F24").unwrap().vk, 0x87);
+    }
+
+    #[test]
+    fn rejects_unusable_combos() {
+        for bad in ["", "Z", "Shift+Z", "Ctrl", "Ctrl+Z+X", "Ctrl+F25", "Ctrl+撤"] {
+            assert_eq!(parse_combo(bad), None, "{bad}");
+        }
+    }
+
+    fn selected() -> TapTracker {
+        let mut t = TapTracker::new();
+        t.left_click_finished(true);
+        t
+    }
+
+    #[test]
+    fn tap_after_selection_translates_and_can_repeat() {
+        let mut t = selected();
+        for start in [100, 1000] {
+            t.trigger_down(start, 0);
+            assert!(t.trigger_up(start + 120));
+        }
+    }
+
+    #[test]
+    fn tap_without_selection_is_left_alone() {
+        let mut t = TapTracker::new();
+        t.trigger_down(0, 0);
+        assert!(!t.trigger_up(50));
+        let mut t = selected();
+        t.left_click_finished(false);
+        t.trigger_down(0, 0);
+        assert!(!t.trigger_up(50));
+    }
+
+    #[test]
+    fn alt_tab_long_hold_and_combos_do_not_translate() {
+        let mut t = selected();
+        t.trigger_down(0, 0);
+        t.other_key_down(0x09, MOD_ALT);
+        assert!(!t.trigger_up(50));
+        t.trigger_down(0, 0);
+        assert!(!t.trigger_up(900));
+        t.trigger_down(0, MOD_CTRL);
+        assert!(!t.trigger_up(50));
+        t.trigger_down(0, 0);
+        t.mouse_activity();
+        assert!(!t.trigger_up(50));
+    }
+
+    #[test]
+    fn typing_clears_but_copy_keeps_selection() {
+        let mut t = selected();
+        t.other_key_down(0x43, MOD_CTRL);
+        t.trigger_down(0, 0);
+        assert!(t.trigger_up(50));
+        t.other_key_down(0x42, 0);
+        t.trigger_down(100, 0);
+        assert!(!t.trigger_up(150));
+    }
+
+    #[test]
+    fn keyboard_selection_counts() {
+        let mut t = TapTracker::new();
+        t.other_key_down(0x27, MOD_SHIFT);
+        t.trigger_down(0, 0);
+        assert!(t.trigger_up(50));
+        t.reset();
+        t.other_key_down(0x41, MOD_CTRL);
+        t.trigger_down(0, 0);
+        assert!(t.trigger_up(50));
+    }
+}
