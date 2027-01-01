@@ -45,7 +45,7 @@ export const WaitingLightSettings: React.FC<WaitingLightSettingsProps> = ({ appe
     <>
       <SettingToggleRow
         title="翻译时显示光圈"
-        description="悬浮卡、练习框和试译的边框上会有光转一圈；直接替换原文时没有窗口，所以没有光"
+        description="正在用的输入框边上会有光转一圈，在微信、浏览器等软件里也一样"
         checked={waitingLight}
         onChange={(next) => {
           onChange({ waitingLight: next });

@@ -3,6 +3,7 @@ pub mod config;
 pub mod engines;
 pub mod hook;
 pub mod lang;
+pub mod light;
 pub mod replace;
 pub mod resources;
 pub mod storage;

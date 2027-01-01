@@ -4,6 +4,7 @@ use crate::capture::{self, clipboard, uia};
 use crate::engines::run_translation;
 use crate::hook::{arm_undo, input_count};
 use crate::lang::{detect_language, router::direct_target};
+use crate::light::Light;
 use crate::{emit_practice, AppState, LastReplaceRecord};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -66,6 +67,9 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
     }
     let inputs = input_count();
     let keep = cfg.trigger.restore_clipboard;
+    // The practice box draws its own light. Dropping this one lets it finish its turn.
+    let light = (!window.is_self && cfg.appearance.waiting_light)
+        .then(|| Light::prepare(window.hwnd, &cfg.appearance.waiting_light_color));
     let started = Instant::now();
 
     let ctrl_insert = capture::hosts_terminal(&window.process_name);
@@ -85,6 +89,10 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
     let chars = core.chars().count();
     if chars > MAX_CHARS {
         return Err(format!("选中了 {chars} 个字，一次最多 {MAX_CHARS} 个，请分段翻译"));
+    }
+
+    if let Some(light) = &light {
+        light.show();
     }
 
     let target = target_override
