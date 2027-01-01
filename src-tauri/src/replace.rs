@@ -6,7 +6,7 @@ use crate::hook::{arm_undo, input_count};
 use crate::lang::{detect_language, router::direct_target};
 use crate::{emit_practice, AppState, LastReplaceRecord};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
@@ -90,7 +90,13 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
     let target = target_override
         .filter(|t| t != "both")
         .unwrap_or_else(|| direct_target(detect_language(core), &cfg.routing));
-    let response = run_translation(
+    // Local and AI models can need a while to load; the online channels never should
+    let online = matches!(
+        cfg.engines.primary_engine.as_str(),
+        "auto_hybrid" | "google" | "bing" | "deepl" | "opencc"
+    );
+    let limit = Duration::from_secs(if online { 10 } else { 50 });
+    let translation = run_translation(
         app,
         &cfg,
         &state.storage,
@@ -100,8 +106,10 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
         None,
         &window.process_name,
         !window.is_self,
-    )
-    .await;
+    );
+    let response = tokio::time::timeout(limit, translation)
+        .await
+        .map_err(|_| "网络太慢，没有等到译文，原文没有改动。请检查网络后再试")?;
     let (translated, engine) = response
         .results
         .iter()

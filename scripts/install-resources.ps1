@@ -7,7 +7,7 @@
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts/install-resources.ps1 -Check -Json
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File scripts/install-resources.ps1 -Resources "ollama_runtime,hy-mt1.5-1.8b" -AutoConfigureConfig "$env:APPDATA\CrystalTranslate\config.json" -Json
+    powershell -ExecutionPolicy Bypass -File scripts/install-resources.ps1 -Resources "ollama_runtime,hy-mt1.5-1.8b" -AutoConfigureConfig "$env:APPDATA\com.crystaltranslate.desktop\config.json" -Json
 #>
 param(
     [string]$Resources = "",
@@ -113,9 +113,9 @@ PARAMETER stop "<｜hy_User｜>"
 PARAMETER stop "<｜hy_Bot｜>"
 PARAMETER temperature 0.15
 '@
-    Set-Content -Path $mfPath -Value $mf -Encoding UTF8
+    [System.IO.File]::WriteAllText($mfPath, $mf, (New-Object System.Text.UTF8Encoding($false)))
     Write-Info "Creating Ollama model hy-mt1.5-1.8b (~1.13GB download)..."
-    & ollama create hy-mt1.5-1.8b -f $mfPath
+    & ollama create hy-mt1.5-1.8b -f $mfPath | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "ollama create hy-mt1.5-1.8b failed (exit $LASTEXITCODE)" }
     return @{ id = "hy-mt1.5-1.8b"; status = "installed"; modelName = "hy-mt1.5-1.8b" }
 }
@@ -125,7 +125,7 @@ function Install-OllamaPullModel([string]$ModelName) {
         throw "Ollama service is not running. Install ollama_runtime first."
     }
     Write-Info "Pulling Ollama model $ModelName..."
-    & ollama pull $ModelName
+    & ollama pull $ModelName | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "ollama pull $ModelName failed (exit $LASTEXITCODE)" }
     return @{ id = $ModelName; status = "installed"; modelName = $ModelName }
 }
@@ -202,20 +202,36 @@ foreach ($resId in $targetList) {
     }
 }
 
+# PowerShell 5.1 writes UTF-8 with a byte order mark, which JSON readers reject. Write without it,
+# check the result, and swap the file in one step so that a failure leaves the settings untouched.
+function Save-ConfigSafely([string]$Path, $Config) {
+    $full = (Resolve-Path -LiteralPath $Path).ProviderPath
+    $tmp = "$full.install.tmp"
+    $text = $Config | ConvertTo-Json -Depth 32
+    $null = $text | ConvertFrom-Json
+    [System.IO.File]::WriteAllText($tmp, $text, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::Replace($tmp, $full, [NullString]::Value)
+}
+
 $configUpdated = $false
+$configError = ""
 if (-not [string]::IsNullOrWhiteSpace($AutoConfigureConfig) -and -not [string]::IsNullOrWhiteSpace($lastInstalledModel)) {
-    if (Test-Path $AutoConfigureConfig) {
+    if (Test-Path -LiteralPath $AutoConfigureConfig) {
         try {
-            $cfg = Get-Content -Path $AutoConfigureConfig -Raw -Encoding UTF8 | ConvertFrom-Json
+            $cfg = Get-Content -LiteralPath $AutoConfigureConfig -Raw -Encoding UTF8 | ConvertFrom-Json
             $cfg.engines.ollama.model = $lastInstalledModel
             if ($SwitchPrimaryToOllama) {
                 $cfg.engines.primaryEngine = "ollama"
             }
-            $cfg | ConvertTo-Json -Depth 12 | Set-Content -Path $AutoConfigureConfig -Encoding UTF8
+            Save-ConfigSafely $AutoConfigureConfig $cfg
             $configUpdated = $true
         } catch {
-            Write-Info "Warning: failed to update config.json: $($_.Exception.Message)"
+            $configError = "Settings were not changed: $($_.Exception.Message)"
+            Write-Info $configError
         }
+    } else {
+        $configError = "Settings file not found: $AutoConfigureConfig"
+        Write-Info $configError
     }
 }
 
@@ -225,6 +241,7 @@ $finalOutput = @{
     results = $results
     installedModels = (Get-InstalledOllamaModels)
     configUpdated = $configUpdated
+    configError = $configError
     configuredModel = $lastInstalledModel
 }
 

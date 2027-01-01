@@ -111,6 +111,11 @@ export async function getStats(): Promise<StatsSummary> {
   return invoke<StatsSummary>("get_stats");
 }
 
+/** Keeps the current settings as config.backup.json */
+export async function backupSettings(): Promise<void> {
+  return invoke<void>("backup_settings");
+}
+
 export async function clearCache(): Promise<void> {
   return invoke<void>("clear_cache");
 }

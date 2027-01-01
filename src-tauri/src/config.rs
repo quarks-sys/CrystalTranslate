@@ -272,31 +272,238 @@ pub fn resolve_data_dir(default_app_data: PathBuf) -> (PathBuf, bool) {
     (default_app_data, false)
 }
 
-pub fn load_config(data_dir: &Path) -> AppConfig {
-    let path = data_dir.join("config.json");
-    if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
-            // Saving drops the old theme and wallpaper settings, so keep one copy of them
-            if raw.contains("\"themeId\"") {
-                let backup = data_dir.join("config.backup.json");
-                if !backup.exists() {
-                    let _ = fs::copy(&path, backup);
-                }
+/// Other programs may save the file with a byte order mark, which JSON does not allow
+fn parse_json(raw: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()
+}
+
+/// Take every setting that is still valid, so one bad value does not reset all the others.
+/// The flag tells whether something had to be dropped.
+fn salvage(value: &serde_json::Value) -> (AppConfig, bool) {
+    if let Ok(cfg) = serde_json::from_value(value.clone()) {
+        return (cfg, false);
+    }
+    fn merge(
+        root: &mut serde_json::Value,
+        path: &mut Vec<String>,
+        found: &serde_json::Value,
+    ) {
+        let pointer = format!("/{}", path.join("/"));
+        let target = if path.is_empty() { Some(&mut *root) } else { root.pointer_mut(&pointer) };
+        let Some(slot) = target else { return };
+        if let (true, Some(fields)) = (slot.is_object(), found.as_object()) {
+            for (name, value) in fields {
+                path.push(name.clone());
+                merge(root, path, value);
+                path.pop();
             }
-            return cfg;
+            return;
+        }
+        let old = std::mem::replace(slot, found.clone());
+        if serde_json::from_value::<AppConfig>(root.clone()).is_err() {
+            if let Some(slot) = root.pointer_mut(&pointer) {
+                *slot = old;
+            }
         }
     }
-    let cfg = AppConfig::default();
-    let _ = save_config_to_disk(data_dir, &cfg);
-    cfg
+    let mut root = serde_json::to_value(AppConfig::default()).unwrap_or_default();
+    merge(&mut root, &mut Vec::new(), value);
+    (serde_json::from_value(root).unwrap_or_default(), true)
+}
+
+/// Returns the settings and, if the file was damaged, a message for the user.
+/// A damaged file is kept as `config.broken.json` and never silently overwritten.
+pub fn load_config(data_dir: &Path) -> (AppConfig, Option<String>) {
+    let path = data_dir.join("config.json");
+    if !path.exists() {
+        let cfg = AppConfig::default();
+        let _ = save_config_to_disk(data_dir, &cfg);
+        return (cfg, None);
+    }
+    // Antivirus or backup software can hold the file for a moment
+    let mut bytes = fs::read(&path);
+    for _ in 0..10 {
+        if bytes.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        bytes = fs::read(&path);
+    }
+    let raw = bytes.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let (cfg, message) = match parse_json(&raw).filter(|v| v.is_object()) {
+        Some(value) => match salvage(&value) {
+            (cfg, false) => (cfg, None),
+            (cfg, true) => (cfg, Some("设置文件有几项损坏，已改回默认，其余设置都保留")),
+        },
+        None => {
+            let backup = fs::read_to_string(data_dir.join("config.backup.json")).ok();
+            match backup.as_deref().and_then(parse_json).filter(|v| v.is_object()) {
+                Some(value) => (salvage(&value).0, Some("设置文件损坏，已用上次的备份恢复")),
+                None => (AppConfig::default(), Some("设置文件损坏，已恢复默认设置")),
+            }
+        }
+    };
+    if message.is_some() {
+        if fs::copy(&path, data_dir.join("config.broken.json")).is_ok() {
+            let _ = save_config_to_disk(data_dir, &cfg);
+        }
+    } else if raw.contains("\"themeId\"") {
+        // Saving drops the old theme and wallpaper settings, so keep one copy of them
+        let backup = data_dir.join("config.backup.json");
+        if !backup.exists() {
+            let _ = fs::copy(&path, backup);
+        }
+    }
+    (cfg, message.map(|m| format!("{m}。损坏的原文件存为 config.broken.json")))
+}
+
+/// Settings that another program (the install script) wrote while the app is running
+pub fn read_changed_config(data_dir: &Path, current: &AppConfig) -> Option<AppConfig> {
+    let raw = fs::read_to_string(data_dir.join("config.json")).ok()?;
+    let cfg: AppConfig = serde_json::from_value(parse_json(&raw)?).ok()?;
+    let same = serde_json::to_value(&cfg).ok()? == serde_json::to_value(current).ok()?;
+    (!same).then_some(cfg)
+}
+
+/// Keep the current settings as the one backup, before they are reset
+pub fn backup_config(data_dir: &Path) -> Result<(), String> {
+    fs::copy(data_dir.join("config.json"), data_dir.join("config.backup.json"))
+        .map(|_| ())
+        .map_err(|e| format!("备份设置失败，没有恢复默认: {e}"))
 }
 
 pub fn save_config_to_disk(data_dir: &Path, cfg: &AppConfig) -> Result<(), String> {
+    use std::io::Write;
+    static SAVING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _saving = SAVING.lock();
+
     fs::create_dir_all(data_dir).map_err(|e| format!("无法创建配置目录: {e}"))?;
     let path = data_dir.join("config.json");
     let tmp = data_dir.join("config.json.tmp");
     let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("序列化配置失败: {e}"))?;
-    fs::write(&tmp, json).map_err(|e| format!("写入临时配置失败: {e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("替换配置文件失败: {e}"))?;
-    Ok(())
+    // Flush before renaming, or a power cut can leave an empty file
+    fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(json.as_bytes()).and_then(|_| f.sync_all()))
+        .map_err(|e| format!("写入临时配置失败: {e}"))?;
+    let mut renamed = fs::rename(&tmp, &path);
+    for _ in 0..10 {
+        if renamed.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        renamed = fs::rename(&tmp, &path);
+    }
+    renamed.map_err(|e| format!("替换配置文件失败: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("crystal-cfg-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn write(&self, name: &str, text: impl AsRef<[u8]>) {
+            fs::write(self.0.join(name), text).unwrap();
+        }
+        fn read(&self, name: &str) -> String {
+            fs::read_to_string(self.0.join(name)).unwrap()
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn custom() -> AppConfig {
+        let mut cfg = AppConfig::default();
+        cfg.trigger.undo_hotkey = "Ctrl+Shift+Z".into();
+        cfg.engines.openai.api_key = "my-key".into();
+        cfg
+    }
+
+    #[test]
+    fn byte_order_mark_keeps_all_settings() {
+        let dir = Dir::new();
+        dir.write("config.json", format!("\u{feff}{}", serde_json::to_string(&custom()).unwrap()));
+        let (cfg, message) = load_config(&dir.0);
+        assert_eq!(cfg.trigger.undo_hotkey, "Ctrl+Shift+Z");
+        assert_eq!(cfg.engines.openai.api_key, "my-key");
+        assert_eq!(message, None);
+    }
+
+    #[test]
+    fn one_bad_value_does_not_reset_the_rest() {
+        let dir = Dir::new();
+        let mut value = serde_json::to_value(custom()).unwrap();
+        value["trigger"]["dragMinDistancePx"] = "很多".into();
+        value["general"] = 5.into();
+        value["unknown"] = true.into();
+        dir.write("config.json", value.to_string());
+        let (cfg, message) = load_config(&dir.0);
+        assert_eq!(cfg.trigger.undo_hotkey, "Ctrl+Shift+Z");
+        assert_eq!(cfg.engines.openai.api_key, "my-key");
+        assert_eq!(cfg.trigger.drag_min_distance_px, 6);
+        assert!(message.is_some());
+        assert!(dir.read("config.broken.json").contains("很多"));
+        assert_eq!(load_config(&dir.0).1, None, "the repaired file must load cleanly");
+    }
+
+    #[test]
+    fn unreadable_file_is_kept_and_backup_used() {
+        let full = serde_json::to_string(&custom()).unwrap();
+        let cut: String = full.chars().take(full.chars().count() / 2).collect();
+        for bad in [cut.as_str(), "", "\0\0\0\0", "[]", "null"] {
+            let dir = Dir::new();
+            dir.write("config.json", bad);
+            let (cfg, message) = load_config(&dir.0);
+            assert_eq!(cfg.trigger.undo_hotkey, "Ctrl+Z");
+            assert!(message.is_some());
+            assert_eq!(dir.read("config.broken.json"), bad);
+
+            dir.write("config.json", bad);
+            dir.write("config.backup.json", &full);
+            assert_eq!(load_config(&dir.0).0.trigger.undo_hotkey, "Ctrl+Shift+Z");
+        }
+    }
+
+    #[test]
+    fn parallel_saves_never_leave_a_broken_file() {
+        let dir = Dir::new();
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let path = &dir.0;
+                scope.spawn(move || {
+                    let mut cfg = custom();
+                    cfg.trigger.drag_min_distance_px = n + 4;
+                    for _ in 0..5 {
+                        save_config_to_disk(path, &cfg).unwrap();
+                    }
+                });
+            }
+        });
+        let (cfg, message) = load_config(&dir.0);
+        assert_eq!(message, None);
+        assert_eq!(cfg.trigger.undo_hotkey, "Ctrl+Shift+Z");
+    }
+
+    #[test]
+    fn notices_changes_by_other_programs() {
+        let dir = Dir::new();
+        let cfg = custom();
+        save_config_to_disk(&dir.0, &cfg).unwrap();
+        assert!(read_changed_config(&dir.0, &cfg).is_none());
+        let mut other = cfg.clone();
+        other.engines.ollama.model = "new-model".into();
+        dir.write("config.json", serde_json::to_string(&other).unwrap());
+        let changed = read_changed_config(&dir.0, &cfg).unwrap();
+        assert_eq!(changed.engines.ollama.model, "new-model");
+        dir.write("config.json", "{ half");
+        assert!(read_changed_config(&dir.0, &cfg).is_none());
+    }
 }

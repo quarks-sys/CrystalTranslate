@@ -311,8 +311,109 @@ pub async fn warm_up(cfg: &EnginesConfig) {
     tokio::join!(google, bing);
 }
 
-/// Google Translate with automatic GTX -> clients5 (dict-chrome-ex) fallback
+/// Bing accepts 1000 characters at a time, and Google rejects long addresses
+const MAX_CHUNK_CHARS: usize = 900;
+
+/// Cut after a line, else a sentence, else a comma or space. Joining the parts gives the input.
+fn split_chunks(text: &str, max_chars: usize) -> Vec<&str> {
+    let mut chunks = Vec::new();
+    let mut rest = text;
+    while let Some((limit, _)) = rest.char_indices().nth(max_chars) {
+        let head = &rest[..limit];
+        let after_last = |chars: &[char]| {
+            head.char_indices()
+                .rev()
+                .find(|(_, c)| chars.contains(c))
+                .map(|(i, c)| i + c.len_utf8())
+                .filter(|&end| end >= limit / 3) // avoid tiny parts
+        };
+        let end = after_last(&['\n'])
+            .or_else(|| after_last(&['。', '！', '？', '；', '…']))
+            .or_else(|| head.rfind(". ").map(|i| i + 2).filter(|&end| end >= limit / 3))
+            .or_else(|| after_last(&['，', '、', ',', ' ']))
+            .unwrap_or(limit);
+        chunks.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    if !rest.is_empty() {
+        chunks.push(rest);
+    }
+    chunks
+}
+
+/// Translate long text in parts at the same time. If one part fails, all of it fails, so the
+/// user never gets a text with missing sentences.
+async fn in_chunks<'a, Fut>(
+    text: &'a str,
+    target_code: &str,
+    translate: impl Fn(&'a str) -> Fut,
+) -> Result<OnlineOutput, String>
+where
+    Fut: std::future::Future<Output = Result<OnlineOutput, String>>,
+{
+    let chunks = split_chunks(text, MAX_CHUNK_CHARS);
+    if chunks.len() <= 1 {
+        return translate(text).await;
+    }
+    let parts = futures_util::future::try_join_all(chunks.iter().map(|chunk| {
+        let core = chunk.trim();
+        let request = (!core.is_empty()).then(|| translate(core));
+        async move {
+            match request {
+                Some(request) => request.await.map(Some),
+                None => Ok(None),
+            }
+        }
+    }))
+    .await?;
+
+    let mut joined = String::new();
+    let mut label = String::new();
+    for (chunk, part) in chunks.iter().zip(parts) {
+        let start = chunk.len() - chunk.trim_start().len();
+        joined.push_str(&chunk[..start]);
+        if let Some(part) = part {
+            joined.push_str(&part.text);
+            label = part.engine_label;
+            let tail = &chunk[chunk.trim_end().len()..];
+            // Chinese has no space between sentences, other languages need one
+            let needs_space = tail.is_empty() && !target_code.starts_with("zh");
+            joined.push_str(if needs_space { " " } else { tail });
+        }
+    }
+    Ok(OnlineOutput {
+        text: joined.trim().to_string(),
+        engine_label: label,
+        phonetic: None,
+        dict_entries: Vec::new(),
+    })
+}
+
 pub async fn translate_google(
+    client: &Client,
+    text: &str,
+    target_code: &str,
+) -> Result<OnlineOutput, String> {
+    in_chunks(text, target_code, |part| translate_google_part(client, part, target_code)).await
+}
+
+pub async fn translate_bing(
+    client: &Client,
+    cfg: &EnginesConfig,
+    text: &str,
+    target_code: &str,
+) -> Result<OnlineOutput, String> {
+    if cfg.bing_azure_key.trim().is_empty() {
+        // Fetch the session once instead of once per part
+        if let Ok(direct) = build_direct_http_client(7) {
+            let _ = fetch_bing_web_session(&direct).await;
+        }
+    }
+    in_chunks(text, target_code, |part| translate_bing_part(client, cfg, part, target_code)).await
+}
+
+/// Google Translate with automatic GTX -> clients5 (dict-chrome-ex) fallback
+async fn translate_google_part(
     client: &Client,
     text: &str,
     target_code: &str,
@@ -617,7 +718,7 @@ async fn translate_bing_cn_web(
     })
 }
 
-pub async fn translate_bing(
+async fn translate_bing_part(
     client: &Client,
     cfg: &EnginesConfig,
     text: &str,
@@ -808,6 +909,48 @@ pub async fn translate_deepl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunks_keep_every_character() {
+        let lines = "第一条：请检查文件。\n".repeat(200);
+        let sentence = "我们明天开会，请准备材料。".repeat(200);
+        let english = "Please check the file. ".repeat(200);
+        let solid = "字".repeat(2500);
+        for text in [&lines, &sentence, &english, &solid] {
+            let chunks = split_chunks(text, 900);
+            assert_eq!(&chunks.concat(), text);
+            assert!(chunks.iter().all(|c| c.chars().count() <= 900));
+        }
+        assert!(split_chunks(&lines, 900)[0].ends_with('\n'));
+        assert!(split_chunks(&sentence, 900)[0].ends_with('。'));
+        assert!(split_chunks("", 900).is_empty());
+        assert_eq!(split_chunks("短句", 900), ["短句"]);
+    }
+
+    #[tokio::test]
+    async fn long_text_is_rejoined_or_fails_as_a_whole() {
+        let text = "甲。\n".repeat(600);
+        let echo = |part: &str| {
+            let text = part.replace('甲', "A").replace('。', ".");
+            async move {
+                Ok(OnlineOutput {
+                    text,
+                    engine_label: "t".into(),
+                    phonetic: None,
+                    dict_entries: Vec::new(),
+                })
+            }
+        };
+        let out = in_chunks(&text, "en", echo).await.unwrap();
+        assert_eq!(out.text, "A.\n".repeat(600).trim());
+        let count = std::cell::Cell::new(0);
+        let failing = |part: &str| {
+            count.set(count.get() + 1);
+            let (bad, request) = (count.get() == 2, echo(part));
+            async move { if bad { Err("x".to_string()) } else { request.await } }
+        };
+        assert!(in_chunks(&text, "en", failing).await.is_err());
+    }
 
     async fn answer(ms: u64, r: Result<&'static str, &str>) -> Result<&'static str, String> {
         let r = r.map_err(String::from);

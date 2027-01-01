@@ -3,7 +3,7 @@
   "app": "CrystalTranslate",
   "description": "Machine-readable optional resource manifest for CrystalTranslate. Supports both in-app one-click installation and automated AI-assistant delegation.",
   "configPaths": {
-    "standardWindows": "%APPDATA%\\CrystalTranslate\\config.json",
+    "standardWindows": "%APPDATA%\\com.crystaltranslate.desktop\\config.json",
     "portableRelative": ".\\user_data\\config.json"
   },
   "resources": [

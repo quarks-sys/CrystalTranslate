@@ -2,7 +2,7 @@ import React from "react";
 import { FolderOpen } from "lucide-react";
 import { AppConfig, AppearanceMode, StatsSummary } from "../lib/types";
 import { DEFAULT_APP_CONFIG } from "../lib/defaults";
-import { clearCache, isTauriRuntime, openDataFolder } from "../lib/tauriApi";
+import { backupSettings, clearCache, isTauriRuntime, openDataFolder } from "../lib/tauriApi";
 import { Button } from "../components/ui/Button";
 import { ConfirmButton } from "../components/ui/ConfirmButton";
 import { SegmentedControl } from "../components/ui/SegmentedControl";
@@ -36,6 +36,21 @@ export const GeneralSettingsPage: React.FC<GeneralSettingsPageProps> = ({
       onRefreshStats();
     }
     onToast("已清空翻译缓存", "success");
+  };
+
+  const handleReset = async () => {
+    try {
+      if (isTauriRuntime()) await backupSettings();
+    } catch (e) {
+      onToast(String(e), "danger");
+      return;
+    }
+    const { onboarded, trayHintShown } = config.general;
+    onUpdateConfig({
+      ...DEFAULT_APP_CONFIG,
+      general: { ...DEFAULT_APP_CONFIG.general, onboarded, trayHintShown },
+    });
+    onToast("已恢复默认，旧设置备份在数据文件夹的 config.backup.json", "accent");
   };
 
   const handleOpenFolder = async () => {
@@ -134,7 +149,7 @@ export const GeneralSettingsPage: React.FC<GeneralSettingsPageProps> = ({
           description={
             <>
               <div className="selectable-text break-all">
-                {stats?.dataDir || "%APPDATA%\\CrystalTranslate"}
+                {stats?.dataDir || "%APPDATA%\\com.crystaltranslate.desktop"}
               </div>
               {!stats?.portableMode && (
                 <div>想让数据跟着程序走，在程序所在的文件夹里新建一个 portable.flag 文件</div>
@@ -155,14 +170,7 @@ export const GeneralSettingsPage: React.FC<GeneralSettingsPageProps> = ({
           <ConfirmButton
             size="sm"
             confirmLabel="再点一次，确认恢复"
-            onConfirm={() => {
-              const { onboarded, trayHintShown } = config.general;
-              onUpdateConfig({
-                ...DEFAULT_APP_CONFIG,
-                general: { ...DEFAULT_APP_CONFIG.general, onboarded, trayHintShown },
-              });
-              onToast("已恢复全部默认设置", "accent");
-            }}
+            onConfirm={() => void handleReset()}
           >
             恢复默认
           </ConfirmButton>

@@ -8,7 +8,9 @@ pub mod resources;
 pub mod storage;
 pub mod window;
 
-use crate::config::{load_config, resolve_data_dir, save_config_to_disk, AppConfig};
+use crate::config::{
+    backup_config, load_config, read_changed_config, resolve_data_dir, save_config_to_disk, AppConfig,
+};
 use crate::engines::llm::{probe_ollama_status, OllamaStatus};
 use crate::engines::{run_translation, TranslationResponse};
 use crate::hook::{
@@ -270,18 +272,51 @@ fn save_config(
     config: AppConfig,
 ) -> Result<AppConfig, String> {
     save_config_to_disk(&state.data_dir, &config)?;
+    apply_config(&app, &state, &config);
+    Ok(config)
+}
+
+/// Saves the old settings first; the caller then saves the defaults
+#[tauri::command]
+fn backup_settings(state: State<'_, AppState>) -> Result<(), String> {
+    backup_config(&state.data_dir)
+}
+
+/// Pick up settings that the install script writes while the app is running
+fn watch_config_file(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let path = app.state::<AppState>().data_dir.join("config.json");
+        let modified = || std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let mut seen = modified();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let now = modified();
+            if now == seen {
+                continue;
+            }
+            seen = now;
+            let state = app.state::<AppState>();
+            let current = state.config.read().clone();
+            if let Some(config) = read_changed_config(&state.data_dir, &current) {
+                apply_config(&app, &state, &config);
+            }
+        }
+    });
+}
+
+fn apply_config(app: &AppHandle, state: &AppState, config: &AppConfig) {
     let previous = std::mem::replace(&mut *state.config.write(), config.clone());
     // Cached translations came from the old engine and language settings
     let affects_cache = |c: &AppConfig| {
         serde_json::to_string(&(&c.engines, &c.routing, c.general.save_history)).ok()
     };
-    if affects_cache(&previous) != affects_cache(&config) {
+    if affects_cache(&previous) != affects_cache(config) {
         state.storage.clear_cache();
     }
 
     update_hook_settings(&config.trigger);
-    sync_tray_visuals(&state, config.trigger.enabled);
-    apply_global_shortcuts(&app, &config);
+    sync_tray_visuals(state, config.trigger.enabled);
+    apply_global_shortcuts(app, config);
 
     // Sync Windows 11 dark mode DWM polish
     if let Some(main_win) = app.get_webview_window("main") {
@@ -299,9 +334,8 @@ fn save_config(
         let _ = autostart.disable();
     }
 
-    let _ = app.emit("crystal://config-updated", &config);
+    let _ = app.emit("crystal://config-updated", config);
     let _ = app.emit("crystal://enabled-changed", config.trigger.enabled);
-    Ok(config)
 }
 
 #[tauri::command]
@@ -647,11 +681,13 @@ pub fn run() {
                 .app_config_dir()
                 .unwrap_or_else(|_| PathBuf::from("."));
             let (data_dir, portable_mode) = resolve_data_dir(default_dir);
-            let initial_cfg = load_config(&data_dir);
-            let storage = Arc::new(
-                Storage::open(&data_dir, portable_mode)
-                    .expect("Failed to initialize CrystalTranslate SQLite database"),
-            );
+            let (initial_cfg, config_problem) = load_config(&data_dir);
+            let (storage, storage_problem) = Storage::open_or_recover(&data_dir, portable_mode);
+            let storage = Arc::new(storage);
+            for problem in [config_problem, storage_problem].into_iter().flatten() {
+                eprintln!("[startup] {problem}");
+                let _ = app.notification().builder().title("晶译").body(problem).show();
+            }
 
             // Apply Windows 11 native rounded corners & non-focus-stealing style
             if let Some(main_win) = app.get_webview_window("main") {
@@ -816,6 +852,8 @@ pub fn run() {
                 last_replace: RwLock::new(None),
             });
 
+            watch_config_file(app.handle().clone());
+
             // Register global shortcuts
             apply_global_shortcuts(app.handle(), &initial_cfg);
 
@@ -916,6 +954,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             save_config,
+            backup_settings,
             set_global_enabled,
             translate_text,
             get_history,

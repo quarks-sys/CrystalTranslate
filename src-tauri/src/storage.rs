@@ -62,10 +62,70 @@ pub struct Storage {
     portable_mode: bool,
 }
 
+#[derive(Debug)]
+pub struct OpenError {
+    /// The file itself is damaged, as opposed to locked or not writable
+    damaged: bool,
+    message: String,
+}
+
+impl From<rusqlite::Error> for OpenError {
+    fn from(e: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        Self {
+            damaged: matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)),
+            message: e.to_string(),
+        }
+    }
+}
+
 impl Storage {
-    pub fn open(data_dir: &Path, portable_mode: bool) -> Result<Self, String> {
-        let db_path = data_dir.join("crystal.db");
-        let conn = Connection::open(&db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
+    /// The app must always start. A damaged database is set aside, never deleted, and when the
+    /// file cannot be used at all, history lives in memory until the next start.
+    pub fn open_or_recover(data_dir: &Path, portable_mode: bool) -> (Self, Option<String>) {
+        let error = match Self::open(data_dir, portable_mode) {
+            Ok(storage) => return (storage, None),
+            Err(e) => e,
+        };
+        if error.damaged {
+            let stamp = Local::now().format("%Y%m%d-%H%M%S");
+            let kept = format!("crystal.broken-{stamp}.db");
+            if std::fs::rename(data_dir.join("crystal.db"), data_dir.join(&kept)).is_ok() {
+                for suffix in ["-wal", "-shm"] {
+                    let _ = std::fs::rename(
+                        data_dir.join(format!("crystal.db{suffix}")),
+                        data_dir.join(format!("{kept}{suffix}")),
+                    );
+                }
+                if let Ok(storage) = Self::open(data_dir, portable_mode) {
+                    let message = format!("历史记录文件损坏，已新建一个。原文件存为 {kept}");
+                    return (storage, Some(message));
+                }
+            }
+        }
+        let conn = Connection::open_in_memory().expect("in-memory database");
+        let storage = Self::with_connection(conn, data_dir, portable_mode)
+            .unwrap_or_else(|e| panic!("in-memory database: {}", e.message));
+        let message = format!("历史记录暂时无法保存，翻译可以照常用。{}", error.message);
+        (storage, Some(message))
+    }
+
+    pub fn open(data_dir: &Path, portable_mode: bool) -> Result<Self, OpenError> {
+        let conn = Connection::open(data_dir.join("crystal.db"))?;
+        conn.busy_timeout(std::time::Duration::from_secs(3))?;
+        // Cheap check that also finds damage behind an intact header
+        let state: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        if state != "ok" {
+            return Err(OpenError { damaged: true, message: state });
+        }
+        Self::with_connection(conn, data_dir, portable_mode)
+    }
+
+    fn with_connection(
+        conn: Connection,
+        data_dir: &Path,
+        portable_mode: bool,
+    ) -> Result<Self, OpenError> {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -102,8 +162,7 @@ impl Storage {
             CREATE INDEX IF NOT EXISTS idx_cache_used ON translation_cache(used_at);
             CREATE INDEX IF NOT EXISTS idx_cache_source ON translation_cache(source_text);
             ",
-        )
-        .map_err(|e| format!("初始化数据库表失败: {e}"))?;
+        )?;
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -434,6 +493,52 @@ mod tests {
             phonetic: None,
             dict_json: None,
         }
+    }
+
+    #[test]
+    fn damaged_database_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("crystal-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("crystal.db");
+
+        // Not a database at all
+        std::fs::write(&db, "这不是数据库".repeat(200)).unwrap();
+        let (s, message) = Storage::open_or_recover(&dir, false);
+        assert!(message.unwrap().contains("broken"));
+        for i in 0..400 {
+            let text = format!("句子{i} {}", "长".repeat(80));
+            s.insert_history(&text, "x", "zh-Hans", "en", "test", "", 1000).unwrap();
+        }
+        drop(s);
+
+        // Healthy file: nothing is touched
+        let (s, message) = Storage::open_or_recover(&dir, false);
+        assert!(message.is_none());
+        assert_eq!(s.stats().unwrap().total_count, 400);
+        drop(s);
+
+        // Intact header, destroyed middle
+        let mut bytes = std::fs::read(&db).unwrap();
+        let len = bytes.len();
+        bytes[len / 3..len / 3 * 2].fill(0xAB);
+        std::fs::write(&db, bytes).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100)); // new name for the kept file
+        let (s, message) = Storage::open_or_recover(&dir, false);
+        assert!(message.is_some());
+        s.insert_history("你好", "Hello", "zh-Hans", "en", "test", "", 500).unwrap();
+        drop(s);
+        let kept = std::fs::read_dir(&dir).unwrap().flatten();
+        let kept = kept.filter(|f| {
+            let name = f.file_name().to_string_lossy().into_owned();
+            name.starts_with("crystal.broken-") && name.ends_with(".db")
+        });
+        assert_eq!(kept.count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // A path that cannot hold a file: history works in memory
+        let (s, message) = Storage::open_or_recover(&dir.join("missing"), false);
+        assert!(message.unwrap().contains("照常"));
+        s.insert_history("你好", "Hello", "zh-Hans", "en", "test", "", 500).unwrap();
     }
 
     #[test]

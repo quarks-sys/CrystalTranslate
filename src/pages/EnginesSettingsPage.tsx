@@ -85,7 +85,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
         ollamaInstalled: false,
         ollamaRunning: false,
         ollamaEndpoint: config.engines.ollama.endpoint,
-        configPath: "%APPDATA%\\CrystalTranslate\\config.json",
+        configPath: "%APPDATA%\\com.crystaltranslate.desktop\\config.json",
         scriptPath: "scripts/install-resources.ps1",
         resources: [
           {
