@@ -34,6 +34,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio::sync::mpsc::unbounded_channel;
 use uuid::Uuid;
@@ -76,6 +77,23 @@ pub struct EngineTestResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PracticeEvent {
+    /// "working", "done" or "failed"
+    pub stage: String,
+    pub message: String,
+}
+
+pub fn emit_practice(app: &AppHandle, stage: &str, message: &str) {
+    let _ = app.emit(
+        "crystal://practice",
+        PracticeEvent {
+            stage: stage.into(),
+            message: message.into(),
+        },
+    );
+}
+
 fn load_tray_icon(active: bool) -> Option<Image<'static>> {
     let bytes: &[u8] = if active {
         include_bytes!("../icons/tray-active.png")
@@ -105,6 +123,27 @@ fn sync_tray_visuals(state: &AppState, enabled: bool) {
         };
         let _ = tray.set_tooltip(Some(tip));
     }
+}
+
+/// A closed window looks like a closed program, so say once that it keeps running
+fn show_tray_hint_once(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let updated = {
+        let mut guard = state.config.write();
+        if guard.general.tray_hint_shown {
+            return;
+        }
+        guard.general.tray_hint_shown = true;
+        let _ = save_config_to_disk(&state.data_dir, &guard);
+        guard.clone()
+    };
+    let _ = app.emit("crystal://config-updated", &updated);
+    let _ = app
+        .notification()
+        .builder()
+        .title("晶译仍在托盘运行")
+        .body("划词翻译继续可用。要完全退出，请右键屏幕右下角的托盘图标，选「彻底退出」。")
+        .show();
 }
 
 fn apply_global_shortcuts(app: &AppHandle, cfg: &AppConfig) {
@@ -150,11 +189,11 @@ async fn trigger_capture_and_popup(
     app: &AppHandle,
     cursor_override: Option<(i32, i32)>,
     target_override: Option<String>,
-) {
+) -> bool {
     let state = app.state::<AppState>();
     let cfg = state.config.read().clone();
     if !cfg.trigger.enabled {
-        return;
+        return false;
     }
 
     let cfg_for_capture = cfg.trigger.clone();
@@ -166,12 +205,13 @@ async fn trigger_capture_and_popup(
     .flatten();
 
     let Some(cap) = captured else {
-        return;
+        return false;
     };
 
     *state.last_source_hwnd.write() = cap.source_hwnd;
     let (cx, cy) = cursor_override.unwrap_or_else(current_cursor_pos);
     present_popup_with_text(app, cap.text, Some(cap.source_app), target_override, cx, cy);
+    true
 }
 
 fn current_cursor_pos() -> (i32, i32) {
@@ -526,6 +566,11 @@ fn resize_popup_window(app: AppHandle, width: u32, height: u32) {
 }
 
 #[tauri::command]
+fn set_practice_active(active: bool) {
+    capture::set_practice_active(active);
+}
+
+#[tauri::command]
 fn set_popup_pinned(pinned: bool) {
     set_popup_pinned_flag(pinned);
 }
@@ -571,6 +616,9 @@ fn open_data_folder(state: State<'_, AppState>) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // By default the window framework takes raw keyboard input while our window is focused,
+        // and Windows then stops calling our keyboard hook, so the practice box would not react
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         // 1. Single instance MUST be first
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(main_win) = app.get_webview_window("main") {
@@ -616,6 +664,7 @@ pub fn run() {
                         if st.config.read().general.close_to_tray {
                             let _ = win_clone.hide();
                             api.prevent_close();
+                            show_tray_hint_once(&app_handle_close);
                         }
                     }
                 });
@@ -784,12 +833,24 @@ pub fn run() {
                                     replace::translate_in_place(&app_inner, target_override).await;
                                     return;
                                 }
-                                trigger_capture_and_popup(
+                                let practising = capture::get_foreground_info().is_self;
+                                let shown = trigger_capture_and_popup(
                                     &app_inner,
                                     Some((cursor_x, cursor_y)),
                                     target_override,
                                 )
                                 .await;
+                                if practising {
+                                    if shown {
+                                        emit_practice(&app_inner, "done", "");
+                                    } else {
+                                        emit_practice(
+                                            &app_inner,
+                                            "failed",
+                                            "没有取到选中的文字，请先选中再按快捷键",
+                                        );
+                                    }
+                                }
                             });
                         }
                         HookEvent::OutsideClick { x, y } => {
@@ -861,6 +922,7 @@ pub fn run() {
             hide_popup_window,
             resize_popup_window,
             set_popup_pinned,
+            set_practice_active,
             open_main_with_text,
             show_demo_popup,
             open_data_folder,

@@ -1,33 +1,6 @@
 /* ==========================================================================
-   Crystal UI Spec · Restrained Theme Ambient Motion
+   Motion
    ========================================================================== */
-
-@keyframes orbFloatA {
-  0%, 100% {
-    transform: translate3d(0px, 0px, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(24px, -18px, 0) scale(1.06);
-  }
-}
-
-@keyframes orbFloatB {
-  0%, 100% {
-    transform: translate3d(0px, 0px, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(-26px, 20px, 0) scale(0.95);
-  }
-}
-
-@keyframes orbFloatC {
-  0%, 100% {
-    transform: translate3d(0px, 0px, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(16px, 22px, 0) scale(1.04);
-  }
-}
 
 @keyframes crystalFadeSlideIn {
   from {
@@ -40,17 +13,6 @@
   }
 }
 
-@keyframes drawerSlideIn {
-  from {
-    opacity: 0;
-    transform: translateX(28px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
 @keyframes shimmerPulse {
   0%, 100% {
     opacity: 0.45;
@@ -60,37 +22,12 @@
   }
 }
 
-.orb-animate-a {
-  animation: orbFloatA 19s ease-in-out infinite;
-}
-
-.orb-animate-b {
-  animation: orbFloatB 24s ease-in-out infinite;
-}
-
-.orb-animate-c {
-  animation: orbFloatC 21s ease-in-out infinite;
-}
-
 .animate-card-in {
   animation: crystalFadeSlideIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.animate-drawer-in {
-  animation: drawerSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
 .animate-shimmer-pulse {
   animation: shimmerPulse 1.5s ease-in-out infinite;
-}
-
-/* Disable motion globally via setting or OS preference */
-:root[data-motion="off"] *,
-:root[data-motion="off"] *::before,
-:root[data-motion="off"] *::after {
-  animation-duration: 0.001ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.001ms !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

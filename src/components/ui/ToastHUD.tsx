@@ -29,7 +29,7 @@ export const ToastHUD: React.FC<ToastHUDProps> = ({ toasts }) => {
       {toasts.map((toast) => (
         <div
           key={toast.id}
-          className="crystal-popover animate-card-in flex items-center gap-2.5 px-3.5 py-2 text-[12.5px] font-medium"
+          className="crystal-popover animate-card-in flex items-center gap-2.5 px-3.5 py-2 text-[13px] font-medium"
           style={{
             borderRadius: "var(--r-pill)",
             color: "var(--text)",

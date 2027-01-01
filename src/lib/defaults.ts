@@ -1,5 +1,4 @@
 import { AppConfig, HoldTriggerKey } from "./types";
-import { DEFAULT_APPEARANCE } from "./themes";
 
 export const HOLD_KEY_OPTIONS: { value: HoldTriggerKey; label: string; description: string }[] = [
   { value: "alt", label: "Alt（推荐）", description: "浏览器内可划选链接文字，已内置菜单栏误触屏蔽" },
@@ -14,10 +13,31 @@ export const HOLD_KEY_OPTIONS: { value: HoldTriggerKey; label: string; descripti
   { value: "f2", label: "F2 功能键", description: "独立功能键触发，几乎零软件冲突" },
 ];
 
+/** Keys that do nothing when pressed alone, so a single press can mean "translate". */
+export function canTapHoldKey(key: HoldTriggerKey): boolean {
+  return ["alt", "right_alt", "ctrl", "right_ctrl"].includes(key);
+}
+
 export function formatHoldKeyLabel(key: string): string {
   const found = HOLD_KEY_OPTIONS.find((k) => k.value === key);
   if (found) return found.label.replace(/（.*）|\(.*\)/g, "").trim();
   return key.toUpperCase();
+}
+
+const LANG_LABELS: Record<string, string> = {
+  all: "全部语言",
+  en: "英文",
+  "zh-Hans": "简体",
+  "zh-Hant": "繁体",
+  "zh-TW": "繁体（台湾）",
+  "zh-HK": "繁体（香港）",
+  "zh-Neutral": "中文",
+  both: "英文 + 繁体",
+  other: "其他语言",
+};
+
+export function formatLang(code: string): string {
+  return LANG_LABELS[code] ?? code;
 }
 
 export const DEFAULT_APP_CONFIG: AppConfig = {
@@ -96,6 +116,12 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     saveHistory: true,
     maxHistoryItems: 500,
     playSoundOnCopy: false,
+    onboarded: false,
+    trayHintShown: false,
   },
-  appearance: DEFAULT_APPEARANCE,
+  appearance: {
+    mode: "system",
+    darkMode: false,
+    sidebarCollapsed: false,
+  },
 };

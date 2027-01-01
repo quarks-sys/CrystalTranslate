@@ -2,6 +2,14 @@ pub mod clipboard;
 pub mod uia;
 
 use crate::config::TriggerConfig;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Our own windows ignore the trigger, except while the practice box has focus
+static PRACTICE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_practice_active(active: bool) {
+    PRACTICE_ACTIVE.store(active, Ordering::SeqCst);
+}
 
 #[derive(Debug, Clone)]
 pub struct ForegroundInfo {
@@ -110,7 +118,7 @@ pub fn get_foreground_info() -> ForegroundInfo {
 
 pub fn should_ignore_foreground(info: &ForegroundInfo, cfg: &TriggerConfig) -> bool {
     if info.is_self {
-        return true;
+        return !PRACTICE_ACTIVE.load(Ordering::SeqCst);
     }
     if cfg.disable_in_fullscreen && info.is_fullscreen {
         return true;
@@ -181,4 +189,25 @@ pub fn capture_selected_text(cfg: &TriggerConfig) -> Option<CaptureResult> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_window_only_reacts_while_practising() {
+        let cfg = TriggerConfig::default();
+        let info = ForegroundInfo {
+            hwnd: 1,
+            process_name: "crystal-translate.exe".into(),
+            is_self: true,
+            is_fullscreen: true,
+        };
+        assert!(should_ignore_foreground(&info, &cfg));
+        set_practice_active(true);
+        assert!(!should_ignore_foreground(&info, &cfg));
+        set_practice_active(false);
+        assert!(should_ignore_foreground(&info, &cfg));
+    }
 }

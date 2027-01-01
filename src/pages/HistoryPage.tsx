@@ -16,7 +16,9 @@ import {
   isTauriRuntime,
   toggleFavorite,
 } from "../lib/tauriApi";
+import { formatLang } from "../lib/defaults";
 import { Button } from "../components/ui/Button";
+import { ConfirmButton } from "../components/ui/ConfirmButton";
 import { SegmentedControl } from "../components/ui/SegmentedControl";
 import { EmptyState } from "../components/ui/EmptyState";
 
@@ -134,20 +136,26 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="type-page-title">翻译历史</h1>
-          <p className="type-caption mt-0.5">全部记录保存在本机 SQLite，支持即时全文检索与收藏筛选</p>
+          <p className="type-body mt-1">只保存在这台电脑上</p>
         </div>
         <div className="flex items-center gap-2">
-          <Button size="sm" variant="secondary" icon={<Download size={13} />} onClick={handleExportJson}>
+          <Button size="sm" variant="ghost" icon={<Download size={14} />} onClick={handleExportJson}>
             导出 JSON
           </Button>
-          <Button size="sm" variant="danger" icon={<Trash2 size={13} />} onClick={handleClearNonFavorites}>
-            清空非收藏
-          </Button>
+          <ConfirmButton
+            size="sm"
+            variant="ghost"
+            icon={<Trash2 size={14} />}
+            confirmLabel="再点一次，清空未收藏的"
+            onConfirm={() => void handleClearNonFavorites()}
+          >
+            清空历史
+          </ConfirmButton>
         </div>
       </div>
 
       {/* Filter & Search Bar */}
-      <div className="crystal-surface p-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[240px]">
           <Search
             size={14}
@@ -158,8 +166,9 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索原文或译文关键词..."
-            className="crystal-input pl-9"
+            placeholder="搜索原文或译文"
+            className="crystal-input"
+            style={{ paddingLeft: 36 }}
           />
         </div>
         <SegmentedControl<"all" | "fav">
@@ -167,8 +176,8 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
           value={filter}
           onChange={setFilter}
           options={[
-            { value: "all", label: "全部记录" },
-            { value: "fav", label: "仅看收藏" },
+            { value: "all", label: "全部" },
+            { value: "fav", label: "收藏" },
           ]}
         />
       </div>
@@ -183,11 +192,11 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
         ) : items.length === 0 ? (
           <EmptyState
             icon={<Clock size={20} />}
-            title={filter === "fav" ? "暂无收藏的翻译词句" : "还没有翻译历史"}
+            title={filter === "fav" ? "还没有收藏" : "还没有翻译历史"}
             description={
               filter === "fav"
-                ? "在历史记录中点击星标即可收藏高频表达与生词"
-                : "在任意软件中按住快捷键划选文字，或在工作台试译后会自动记录在这里"
+                ? "点历史记录右边的星标就能收藏"
+                : "翻译过的内容会自动记录在这里"
             }
             actions={
               <Button
@@ -204,32 +213,24 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
             {items.map((item) => (
               <div
                 key={item.id}
-                className="px-5 py-3.5 flex items-start justify-between gap-4 transition-colors hover:bg-[color-mix(in_srgb,var(--text)_3.5%,transparent)]"
-                style={{ borderBottom: "1px solid var(--line-subtle)" }}
+                className="setting-row px-5 py-4 flex items-start justify-between gap-4 transition-colors hover:bg-[color-mix(in_srgb,var(--text)_3.5%,transparent)]"
               >
                 <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2 text-[11.5px]" style={{ color: "var(--text3)" }}>
-                    <span
-                      className="px-1.5 py-0.5 font-medium"
-                      style={{
-                        borderRadius: "var(--r-pill)",
-                        background: "var(--accent-soft)",
-                        color: "var(--accent-text)",
-                      }}
-                    >
-                      {item.detectedLang} → {item.targetLang}
-                    </span>
-                    <span>{item.engineLabel}</span>
-                    {item.sourceApp && <span>· {item.sourceApp}</span>}
-                    <span className="tabular-nums">
-                      · {new Date(item.createdAt).toLocaleString("zh-CN", { hour12: false })}
-                    </span>
-                  </div>
-                  <p className="selectable-text text-[12.5px] line-clamp-2" style={{ color: "var(--text2)" }}>
+                  <p className="selectable-text text-[13px] line-clamp-2" style={{ color: "var(--text2)" }}>
                     {item.sourceText}
                   </p>
-                  <p className="selectable-text text-[13.5px] font-medium leading-relaxed" style={{ color: "var(--text)" }}>
+                  <p className="selectable-text text-[15px] font-medium leading-relaxed" style={{ color: "var(--text)" }}>
                     {item.translatedText}
+                  </p>
+                  <p className="type-caption tabular-nums pt-1">
+                    {[
+                      `${formatLang(item.detectedLang)} → ${formatLang(item.targetLang)}`,
+                      item.engineLabel,
+                      item.sourceApp,
+                      new Date(item.createdAt).toLocaleString("zh-CN", { hour12: false }),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </p>
                 </div>
 
@@ -243,6 +244,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                       color: item.isFavorite ? "var(--warning)" : "var(--text3)",
                     }}
                     title={item.isFavorite ? "取消收藏" : "收藏"}
+                    aria-label={item.isFavorite ? "取消收藏" : "收藏"}
                   >
                     <Star size={14} fill={item.isFavorite ? "currentColor" : "none"} />
                   </button>
@@ -252,6 +254,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                     className="w-7 h-7 flex items-center justify-center cursor-pointer hover:bg-[var(--accent-soft)]"
                     style={{ borderRadius: "var(--r-pill)", color: "var(--text2)" }}
                     title="复制译文"
+                    aria-label="复制译文"
                   >
                     <Copy size={13} />
                   </button>
@@ -261,6 +264,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                     className="w-7 h-7 flex items-center justify-center cursor-pointer hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                     style={{ borderRadius: "var(--r-pill)", color: "var(--text3)" }}
                     title="删除记录"
+                    aria-label="删除记录"
                   >
                     <Trash2 size={13} />
                   </button>

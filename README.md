@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Windows 11 原生级全局划词翻译插件 · 按住快捷键 + 鼠标选词松手即译</strong><br/>
-  Tauri v2 (Rust) + React 19 + Crystal Liquid Glass 液态玻璃美学
+  Tauri v2 (Rust) + React 19
 </p>
 
 ---
@@ -23,7 +23,7 @@
   - **Tier 1 · 零配置在线快译**：内置 Google GTX（含单词音标与词性多义释义）+ Bing 自动容错降级，可选 DeepL / DeepLX 与 Azure 官方 Key，完整支持系统/自定义 HTTP & SOCKS5 代理。
   - **Tier 2 · 前沿 AI 流式精译（云端 + 本地 GPU）**：支持 OpenAI 兼容（DeepSeek / OpenAI / 通义 / SiliconFlow / OpenRouter）、Google Gemini，以及 **本地 Ollama / llama.cpp**（支持 Tencent `HY-MT1.5-1.8B`、Google `TranslateGemma-4B`、Alibaba `Qwen3-4B/8B`），支持 SSE 逐字流式输出与风格定制。
 - **可由 AI 代安装可选资源**：提供结构化 [`resources.manifest.json`](./resources.manifest.json)、非交互脚本 [`scripts/install-resources.ps1`](./scripts/install-resources.ps1) 与 [`AI_INSTALL_GUIDE.md`](./AI_INSTALL_GUIDE.md)。既可在软件内点击一键安装，也能一键复制「AI 代装提示词」让任意 AI 助手替你检测显卡、下载模型并自动回填配置。
-- **Crystal Liquid Glass 视觉体系**：7 套低饱和主题 + 自定义 HEX「一色拆三用」+ 正交液态玻璃 + 5-Orb 环境光球 + 可折叠侧栏（`Ctrl+B`）+ 外观工作室抽屉 + Canvas 壁纸裁剪调色台。
+- **简单的界面**：首页只有开关、练习、快捷键、语言、开机自启和最近翻译，其余收在「高级设置」；支持浅色、深色和跟随系统。
 - **全局启停与绿色便携**：系统托盘 / 主控台 / 全局热键 `Ctrl+Alt+T` 三端联动启停，支持应用黑名单、全屏自动暂停、一键原地替换原文、开机自启与 `portable.flag` 绿色便携模式。
 
 ---
@@ -41,7 +41,7 @@
 
 本软件不强制任何本地大模型；如果你希望在电脑显卡（如 RTX 2060 / 3060 / 4060 等）上离线畅享毫秒级 AI 翻译：
 
-- **方式 A（应用内一键装）**：打开 `引擎与模型 → 本地模型 & AI 代装`，直接点击对应资源的「一键安装」。
+- **方式 A（应用内一键装）**：打开 `高级设置 → 引擎与模型 → 本地模型`，直接点击对应资源的「一键安装」。
 - **方式 B（交给 AI 助手全自动代装）**：点击软件内「复制 AI 代装提示词」，或直接对你的 AI 助手（Antigravity / Cursor / Claude Code 等）说：
   > 请阅读 `AI_INSTALL_GUIDE.md` 和 `resources.manifest.json`，帮我检测显卡并自动安装最适合的本地离线翻译模型，装好后配置进 CrystalTranslate。
 

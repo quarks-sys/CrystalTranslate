@@ -4,7 +4,7 @@ use crate::capture::{self, clipboard, uia};
 use crate::engines::run_translation;
 use crate::hook::{arm_undo, input_count};
 use crate::lang::{detect_language, router::direct_target};
-use crate::{AppState, LastReplaceRecord};
+use crate::{emit_practice, AppState, LastReplaceRecord};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tauri::{AppHandle, Manager};
@@ -34,10 +34,16 @@ pub async fn translate_in_place(app: &AppHandle, target_override: Option<String>
         return;
     }
     let _busy = BusyGuard;
+    // Only the practice box gets this far in our own window, and it shows the outcome itself
+    let practising = capture::get_foreground_info().is_self;
     match run(app, target_override).await {
         Ok(step) => eprintln!("[replace] {step}"),
         Err(message) => {
             eprintln!("[replace] stopped: {message}");
+            if practising {
+                emit_practice(app, "failed", &message);
+                return;
+            }
             let _ = app
                 .notification()
                 .builder()
@@ -54,6 +60,9 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
     let window = capture::get_foreground_info();
     if !cfg.trigger.enabled || capture::should_ignore_foreground(&window, &cfg.trigger) {
         return Ok(format!("skipped in {}", window.process_name));
+    }
+    if window.is_self {
+        emit_practice(app, "working", "");
     }
     let inputs = input_count();
     let keep = cfg.trigger.restore_clipboard;
@@ -90,7 +99,7 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
         Some(&target),
         None,
         &window.process_name,
-        true,
+        !window.is_self,
     )
     .await;
     let (translated, engine) = response
@@ -124,6 +133,9 @@ async fn run(app: &AppHandle, target_override: Option<String>) -> Result<String,
     // Armed before pasting: the user may press undo while the clipboard is still being restored
     arm_undo(cfg.trigger.right_click_undo_window_secs, window.hwnd);
     blocking(move || clipboard::paste_text(&replacement, keep)).await?;
+    if window.is_self {
+        emit_practice(app, "done", "");
+    }
     Ok(format!(
         "replaced in {}: copy {copied_ms} ms, translate {} ms ({engine})",
         window.process_name,

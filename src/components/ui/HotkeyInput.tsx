@@ -83,10 +83,11 @@ export const HotkeyInput: React.FC<HotkeyInputProps> = ({
         onKeyDown={onKeyDown}
         className="crystal-input font-mono cursor-pointer"
       />
-      <p className="type-caption" role={problem ? "alert" : undefined}
-        style={problem ? { color: "var(--danger)" } : undefined}>
-        {problem ?? (recording ? "Esc 取消，退格键关闭此快捷键" : "点击后直接按键即可修改")}
-      </p>
+      {problem && (
+        <p className="type-caption" role="alert" style={{ color: "var(--danger)" }}>
+          {problem}
+        </p>
+      )}
     </div>
   );
 };

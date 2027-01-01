@@ -4,70 +4,22 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct CustomImageAdjustments {
-    pub data_url: String,
-    pub scale: f64,
-    pub offset_x: f64,
-    pub offset_y: f64,
-    pub flip_x: bool,
-    pub blur: f64,
-    pub opacity: f64,
-    pub brightness: f64,
-    pub saturation: f64,
-    pub veil_opacity: f64,
-}
-
-impl Default for CustomImageAdjustments {
-    fn default() -> Self {
-        Self {
-            data_url: String::new(),
-            scale: 1.0,
-            offset_x: 0.0,
-            offset_y: 0.0,
-            flip_x: false,
-            blur: 0.0,
-            opacity: 0.85,
-            brightness: 1.0,
-            saturation: 1.0,
-            veil_opacity: 0.25,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
 pub struct AppearanceConfig {
-    pub theme_id: String,
+    /// "light", "dark" or "system". Empty in configs from before this setting existed;
+    /// those keep following `dark_mode`.
+    #[serde(default)]
+    pub mode: String,
+    /// What `mode` currently resolves to, kept up to date by the main window
     pub dark_mode: bool,
-    pub custom_accent_hex: Option<String>,
-    pub glass_enabled: bool,
-    pub glass_scope: String,
-    pub glass_opacity: f64,
-    pub glass_blur: f64,
-    pub radius_mode: String,
-    pub motion_enabled: bool,
     pub sidebar_collapsed: bool,
-    pub banner_feather: f64,
-    pub custom_wallpaper: Option<CustomImageAdjustments>,
-    pub custom_banner: Option<CustomImageAdjustments>,
 }
 
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
-            theme_id: "ink-orient".into(),
+            mode: "system".into(),
             dark_mode: false,
-            custom_accent_hex: None,
-            glass_enabled: true,
-            glass_scope: "all".into(),
-            glass_opacity: 0.34,
-            glass_blur: 18.0,
-            radius_mode: "refined".into(),
-            motion_enabled: true,
             sidebar_collapsed: false,
-            banner_feather: 46.0,
-            custom_wallpaper: None,
-            custom_banner: None,
         }
     }
 }
@@ -271,6 +223,10 @@ pub struct GeneralConfig {
     pub save_history: bool,
     pub max_history_items: usize,
     pub play_sound_on_copy: bool,
+    /// The practice box was completed or skipped
+    pub onboarded: bool,
+    /// The "still running in the tray" notice was shown
+    pub tray_hint_shown: bool,
 }
 
 impl Default for GeneralConfig {
@@ -286,6 +242,8 @@ impl Default for GeneralConfig {
             save_history: true,
             max_history_items: 500,
             play_sound_on_copy: false,
+            onboarded: false,
+            tray_hint_shown: false,
         }
     }
 }
@@ -318,6 +276,13 @@ pub fn load_config(data_dir: &Path) -> AppConfig {
     let path = data_dir.join("config.json");
     if let Ok(raw) = fs::read_to_string(&path) {
         if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
+            // Saving drops the old theme and wallpaper settings, so keep one copy of them
+            if raw.contains("\"themeId\"") {
+                let backup = data_dir.join("config.backup.json");
+                if !backup.exists() {
+                    let _ = fs::copy(&path, backup);
+                }
+            }
             return cfg;
         }
     }

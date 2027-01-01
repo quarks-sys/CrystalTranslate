@@ -1,17 +1,5 @@
 import React, { useEffect, useState } from "react";
-import {
-  Bot,
-  CheckCircle2,
-  Cloud,
-  Copy,
-  Cpu,
-  Download,
-  Globe,
-  RefreshCw,
-  ShieldCheck,
-  Terminal,
-  Zap,
-} from "lucide-react";
+import { Copy, Download, RefreshCw, Terminal } from "lucide-react";
 import {
   AppConfig,
   EngineId,
@@ -29,7 +17,8 @@ import {
   testEngineConnection,
 } from "../lib/tauriApi";
 import { PortalSelect } from "../components/ui/PortalSelect";
-import { SettingToggleRow } from "../components/ui/Switch";
+import { SettingRow, SettingToggleRow } from "../components/ui/SettingRow";
+import { Tag } from "../components/ui/Tag";
 import { SegmentedControl } from "../components/ui/SegmentedControl";
 import { Button } from "../components/ui/Button";
 
@@ -255,96 +244,83 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
   };
 
   return (
-    <div className="space-y-5 pb-6">
-      <div>
-        <h1 className="type-page-title">翻译引擎与可选资源中心</h1>
-        <p className="type-caption mt-0.5">
-          默认开箱即用（离线 OpenCC + 免 Key 在线快译）；所有云端 API 与本地 GPU 大模型均为全面可选
-        </p>
+    <div className="space-y-4 pb-6">
+      <div className="pb-2">
+        <h1 className="type-page-title">引擎与模型</h1>
+        <p className="type-body mt-1">默认就能用，不需要填密钥。下面的云端接口和本地模型都是可选的。</p>
       </div>
 
       {/* Section 1: Orchestration & Proxy */}
-      <section className="crystal-surface p-5 space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Zap size={15} style={{ color: "var(--accent-text)" }} />
-            <h2 className="type-section-title">主引擎调度与网络代理</h2>
-          </div>
+      <section className="crystal-surface px-5 pt-4 pb-1">
+        <div className="flex items-center justify-between gap-3 pb-2">
+          <h2 className="type-section-title">翻译引擎</h2>
           <Button
             size="xs"
             variant="secondary"
             disabled={testingId === config.engines.primaryEngine}
             onClick={() => void handleTest(config.engines.primaryEngine)}
           >
-            {testingId === config.engines.primaryEngine ? "测试中..." : "测试当前主引擎"}
+            {testingId === config.engines.primaryEngine ? "测试中…" : "测试连接"}
           </Button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
-            <label className="type-label block">主力翻译引擎</label>
+        <div>
+          <SettingRow title="主力引擎">
             <PortalSelect<EngineId>
+              className="w-[320px]!"
               value={config.engines.primaryEngine}
               onChange={(primaryEngine) => patchEngines({ primaryEngine })}
               options={ENGINE_OPTIONS}
             />
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="type-label block">网络代理模式</label>
-            <div className="flex items-center gap-2">
-              <PortalSelect<AppConfig["engines"]["proxyMode"]>
-                className="w-[160px]"
-                value={config.engines.proxyMode}
-                onChange={(proxyMode) => patchEngines({ proxyMode })}
-                options={[
-                  { value: "system", label: "跟随系统代理" },
-                  { value: "none", label: "直连（不走代理）" },
-                  { value: "custom", label: "自定义代理" },
-                ]}
-              />
-              {config.engines.proxyMode === "custom" && (
-                <input
-                  type="text"
-                  value={config.engines.customProxyUrl}
-                  onChange={(e) => patchEngines({ customProxyUrl: e.target.value })}
-                  placeholder="http://127.0.0.1:7890 或 socks5://..."
-                  className="crystal-input font-mono flex-1"
-                />
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
+          </SettingRow>
           <SettingToggleRow
-            icon={<ShieldCheck size={15} />}
-            tone="success"
-            title="主在线引擎超时自动容错切换"
-            description="当 Google 通道受网络波动影响时，自动无缝切换 Bing 备用通道"
+            title="主引擎连不上时自动换备用通道"
+            description="Google 不可用时改用 Bing"
             checked={config.engines.enableFailover}
             onChange={(enableFailover) => patchEngines({ enableFailover })}
           />
           <SettingToggleRow
-            icon={<Cpu size={15} />}
-            tone="lavender"
-            title="开启双引擎并排对照模式"
-            description="同时调用主引擎与对比引擎，在译卡中一次查看两份译文"
+            title="两个引擎对照"
+            description="悬浮卡里同时显示两份译文"
             checked={config.engines.compareMode}
             onChange={(compareMode) => patchEngines({ compareMode })}
           />
+          {config.engines.compareMode && (
+            <SettingRow title="对照引擎">
+              <PortalSelect<EngineId>
+                className="w-[320px]!"
+                value={config.engines.secondaryEngine}
+                onChange={(secondaryEngine) => patchEngines({ secondaryEngine })}
+                options={ENGINE_OPTIONS}
+              />
+            </SettingRow>
+          )}
+          <SettingRow title="网络代理">
+            <div className="flex items-center gap-2">
+              {config.engines.proxyMode === "custom" && (
+                <input
+                  type="text"
+                  aria-label="代理地址"
+                  value={config.engines.customProxyUrl}
+                  onChange={(e) => patchEngines({ customProxyUrl: e.target.value })}
+                  placeholder="http://127.0.0.1:7890"
+                  className="crystal-input font-mono"
+                  style={{ width: 240 }}
+                />
+              )}
+              <PortalSelect<AppConfig["engines"]["proxyMode"]>
+                className="w-[168px]!"
+                value={config.engines.proxyMode}
+                onChange={(proxyMode) => patchEngines({ proxyMode })}
+                options={[
+                  { value: "system", label: "跟随系统" },
+                  { value: "none", label: "不走代理" },
+                  { value: "custom", label: "自定义" },
+                ]}
+              />
+            </div>
+          </SettingRow>
         </div>
-
-        {config.engines.compareMode && (
-          <div className="max-w-md space-y-1.5 pt-1">
-            <label className="type-label block">对比副引擎</label>
-            <PortalSelect<EngineId>
-              value={config.engines.secondaryEngine}
-              onChange={(secondaryEngine) => patchEngines({ secondaryEngine })}
-              options={ENGINE_OPTIONS}
-            />
-          </div>
-        )}
       </section>
 
       {/* Section 2: Optional Providers & AI-Assisted Resource Installer */}
@@ -355,10 +331,10 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
             value={providerTab}
             onChange={setProviderTab}
             options={[
-              { value: "resources", label: "本地模型与 AI 代装", icon: <Bot size={13} /> },
-              { value: "online", label: "DeepL / Azure", icon: <Globe size={13} /> },
-              { value: "openai", label: "OpenAI 兼容", icon: <Cloud size={13} /> },
-              { value: "gemini", label: "Gemini", icon: <Cloud size={13} /> },
+              { value: "resources", label: "本地模型" },
+              { value: "online", label: "DeepL / Azure" },
+              { value: "openai", label: "OpenAI 兼容" },
+              { value: "gemini", label: "Gemini" },
             ]}
           />
         </div>
@@ -366,65 +342,42 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
         {providerTab === "resources" && (
           <div className="space-y-4">
             {/* Hardware & AI-Assisted Delegation Header */}
-            <div
-              className="p-4 flex flex-wrap items-center justify-between gap-3"
-              style={{
-                borderRadius: "var(--r-input)",
-                background: "color-mix(in srgb, var(--card-solid) 60%, transparent)",
-                border: "1px solid var(--line)",
-              }}
-            >
+            <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="type-section-title">本机硬件与可选离线 AI 资源</span>
+                  <span className="type-section-title">离线翻译模型</span>
                   {resEnv && (
-                    <span
-                      className="text-[11px] font-medium px-2 py-0.5"
-                      style={{
-                        borderRadius: "var(--r-pill)",
-                        background: "var(--accent-soft)",
-                        color: "var(--accent-text)",
-                      }}
-                    >
+                    <Tag>
                       {resEnv.gpuName}
                       {resEnv.gpuVramGb > 0 ? ` · ${resEnv.gpuVramGb} GB VRAM` : ""}
-                    </span>
+                    </Tag>
                   )}
-                  <span
-                    className="text-[11px] font-medium px-2 py-0.5"
-                    style={{
-                      borderRadius: "var(--r-pill)",
-                      background: resEnv?.ollamaRunning
-                        ? "var(--success-soft)"
-                        : "color-mix(in srgb, var(--text3) 14%, transparent)",
-                      color: resEnv?.ollamaRunning ? "var(--success)" : "var(--text3)",
-                    }}
-                  >
+                  <Tag tone={resEnv?.ollamaRunning ? "success" : "neutral"}>
                     {resEnv?.ollamaRunning
-                      ? "Ollama 服务在线"
+                      ? "Ollama 运行中"
                       : resEnv?.ollamaInstalled
                       ? "Ollama 已装（未启动）"
                       : "未安装 Ollama（可选）"}
-                  </span>
+                  </Tag>
                 </div>
                 <p className="type-caption">
-                  既可在下方直接点击「一键安装」，也可勾选想装的资源后点击「复制 AI 代装提示词」交给任意 AI 助手全自动代为下载、校验与回填配置。
+                  可以直接点「一键安装」，也可以勾选后复制提示词，让 AI 助手帮你装。
                 </p>
               </div>
 
               <div className="flex items-center gap-2">
                 <Button
                   size="sm"
-                  variant="secondary"
-                  icon={<RefreshCw size={13} className={loadingEnv ? "animate-spin" : ""} />}
+                  variant="ghost"
+                  icon={<RefreshCw size={14} className={loadingEnv ? "animate-spin" : ""} />}
                   onClick={() => void refreshEnv()}
                 >
                   重新检测
                 </Button>
                 <Button
                   size="sm"
-                  variant="primary"
-                  icon={<Copy size={13} />}
+                  variant="secondary"
+                  icon={<Copy size={14} />}
                   onClick={() => void handleCopyAiPrompt()}
                 >
                   复制 AI 代装提示词
@@ -434,8 +387,8 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
 
             {/* Ollama Local Endpoint Config */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label className="type-caption block">Ollama / llama.cpp 地址</label>
+              <div className="space-y-2">
+                <label className="type-label block">Ollama / llama.cpp 地址</label>
                 <input
                   type="text"
                   value={config.engines.ollama.endpoint}
@@ -445,8 +398,8 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                   className="crystal-input font-mono"
                 />
               </div>
-              <div className="space-y-1">
-                <label className="type-caption block">当前选用的本地模型名</label>
+              <div className="space-y-2">
+                <label className="type-label block">当前选用的本地模型名</label>
                 <input
                   type="text"
                   value={config.engines.ollama.model}
@@ -457,8 +410,8 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                   className="crystal-input font-mono"
                 />
               </div>
-              <div className="space-y-1">
-                <label className="type-caption block">本地模型翻译风格</label>
+              <div className="space-y-2">
+                <label className="type-label block">本地模型翻译风格</label>
                 <PortalSelect<TranslationStyle>
                   value={config.engines.ollama.style}
                   onChange={(style) =>
@@ -470,101 +423,80 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
             </div>
 
             {/* Resource Cards List */}
-            <div
-              className="overflow-hidden"
-              style={{
-                borderRadius: "var(--r-input)",
-                border: "1px solid var(--line)",
-              }}
-            >
-              {(resEnv?.resources ?? []).map((item) => {
-                const checked = selectedResources.includes(item.id);
-                const busy = installingId === item.id;
-                return (
-                  <div
-                    key={item.id}
-                    className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 transition-colors hover:bg-[color-mix(in_srgb,var(--text)_3%,transparent)]"
-                    style={{ borderBottom: "1px solid var(--line-subtle)" }}
-                  >
-                    <div className="flex items-start gap-3 min-w-0 flex-1">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleSelectResource(item.id)}
-                        className="mt-1 accent-[var(--accent)] cursor-pointer"
-                        aria-label={`勾选 ${item.name} 加入 AI 代装列表`}
-                      />
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[13px] font-semibold" style={{ color: "var(--text)" }}>
-                            {item.name}
-                          </span>
-                          <span className="text-[11px] font-mono px-1.5 py-0.5" style={{ borderRadius: "var(--r-pill)", background: "var(--line-subtle)", color: "var(--text2)" }}>
-                            {item.sizeLabel}
-                          </span>
-                          <span className="text-[11px]" style={{ color: "var(--text3)" }}>
-                            {item.vramRequirement}
-                          </span>
-                          {item.recommendedForGpu && !item.installed && (
-                            <span
-                              className="text-[11px] font-medium px-1.5 py-0.5"
-                              style={{
-                                borderRadius: "var(--r-pill)",
-                                background: "var(--accent-soft)",
-                                color: "var(--accent-text)",
-                              }}
-                            >
-                              适配本机显卡
+            {resEnv && resEnv.resources.length > 0 && (
+              <div
+                className="overflow-hidden"
+                style={{
+                  borderRadius: "var(--r-input)",
+                  border: "1px solid var(--line)",
+                }}
+              >
+                {resEnv.resources.map((item) => {
+                  const checked = selectedResources.includes(item.id);
+                  const busy = installingId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      className="setting-row px-4 py-3 flex flex-wrap items-center justify-between gap-3 transition-colors hover:bg-[color-mix(in_srgb,var(--text)_3%,transparent)]"
+                    >
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSelectResource(item.id)}
+                          className="mt-1 accent-[var(--accent)] cursor-pointer"
+                          aria-label={`勾选 ${item.name} 加入 AI 代装列表`}
+                        />
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[13px] font-semibold" style={{ color: "var(--text)" }}>
+                              {item.name}
                             </span>
-                          )}
-                          {item.installed && (
-                            <span
-                              className="inline-flex items-center gap-1 text-[11px] font-medium px-1.5 py-0.5"
-                              style={{
-                                borderRadius: "var(--r-pill)",
-                                background: "var(--success-soft)",
-                                color: "var(--success)",
-                              }}
-                            >
-                              <CheckCircle2 size={11} />
-                              <span>已就绪</span>
+                            <span className="type-caption">
+                              {item.sizeLabel} · {item.vramRequirement}
                             </span>
-                          )}
+                            {item.recommendedForGpu && !item.installed && (
+                              <Tag>适配本机显卡</Tag>
+                            )}
+                            {item.installed && (
+                              <Tag tone="success">已安装</Tag>
+                            )}
+                          </div>
+                          <p className="type-caption">{item.description}</p>
                         </div>
-                        <p className="type-caption">{item.description}</p>
                       </div>
-                    </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      {item.installed && item.category === "model" && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        {item.installed && item.category === "model" && (
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            onClick={() => {
+                              patchEngines({
+                                primaryEngine: "ollama",
+                                ollama: { ...config.engines.ollama, model: item.id },
+                              });
+                              onToast(`已将主力引擎切换为本地模型 ${item.id}`, "success");
+                            }}
+                          >
+                            设为当前模型
+                          </Button>
+                        )}
                         <Button
                           size="xs"
-                          variant="success"
-                          onClick={() => {
-                            patchEngines({
-                              primaryEngine: "ollama",
-                              ollama: { ...config.engines.ollama, model: item.id },
-                            });
-                            onToast(`已将主力引擎切换为本地模型 ${item.id}`, "success");
-                          }}
+                          variant={item.installed ? "ghost" : "secondary"}
+                          disabled={Boolean(installingId)}
+                          icon={<Download size={12} />}
+                          onClick={() => void handleInstallResource(item.id)}
                         >
-                          设为当前模型
+                          {busy ? "安装中…" : item.installed ? "重新下载" : "一键安装"}
                         </Button>
-                      )}
-                      <Button
-                        size="xs"
-                        variant={item.installed ? "ghost" : "secondary"}
-                        disabled={Boolean(installingId)}
-                        icon={<Download size={12} />}
-                        onClick={() => void handleInstallResource(item.id)}
-                      >
-                        {busy ? "安装中..." : item.installed ? "重新拉取" : "一键安装"}
-                      </Button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Live Installer Terminal Log */}
             {installLogs.length > 0 && (
@@ -576,10 +508,10 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                   border: "1px solid var(--line)",
                 }}
               >
-                <div className="flex items-center justify-between text-[11.5px]" style={{ color: "var(--text2)" }}>
+                <div className="flex items-center justify-between text-[12px]" style={{ color: "var(--text2)" }}>
                   <span className="inline-flex items-center gap-1.5 font-medium">
                     <Terminal size={12} />
-                    <span>资源下载与安装实时日志</span>
+                    <span>安装日志</span>
                   </span>
                   <button
                     type="button"
@@ -590,7 +522,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                     清空日志
                   </button>
                 </div>
-                <pre className="crystal-scroll selectable-text text-[11.5px] font-mono max-h-36 overflow-y-auto whitespace-pre-wrap leading-relaxed" style={{ color: "var(--text2)" }}>
+                <pre className="crystal-scroll selectable-text text-[12px] font-mono max-h-36 overflow-y-auto whitespace-pre-wrap leading-relaxed" style={{ color: "var(--text2)" }}>
                   {installLogs.join("\n")}
                 </pre>
               </div>
@@ -609,11 +541,11 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                   disabled={testingId === "deepl"}
                   onClick={() => void handleTest("deepl")}
                 >
-                  测试连通
+                  测试连接
                 </Button>
               </div>
               <div className="space-y-1.5">
-                <label className="type-caption block">API 端点（官方或自建 DeepLX URL）</label>
+                <label className="type-label block">API 端点（官方或自建 DeepLX URL）</label>
                 <input
                   type="text"
                   value={config.engines.deeplEndpoint}
@@ -622,7 +554,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="type-caption block">DeepL API Key（自建免密 DeepLX 可留空）</label>
+                <label className="type-label block">DeepL API Key（自建免密 DeepLX 可留空）</label>
                 <input
                   type="password"
                   value={config.engines.deeplApiKey}
@@ -642,11 +574,11 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                   disabled={testingId === "bing"}
                   onClick={() => void handleTest("bing")}
                 >
-                  测试连通
+                  测试连接
                 </Button>
               </div>
               <div className="space-y-1.5">
-                <label className="type-caption block">Azure Translator Key（留空自动走免费 Edge 通道）</label>
+                <label className="type-label block">Azure Translator Key（留空自动走免费 Edge 通道）</label>
                 <input
                   type="password"
                   value={config.engines.bingAzureKey}
@@ -656,7 +588,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="type-caption block">Azure 区域（如 global / eastasia）</label>
+                <label className="type-label block">Azure 区域（如 global / eastasia）</label>
                 <input
                   type="text"
                   value={config.engines.bingAzureRegion}
@@ -678,12 +610,12 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                 disabled={testingId === "openai"}
                 onClick={() => void handleTest("openai")}
               >
-                测试连通
+                测试连接
               </Button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label className="type-caption block">Base URL</label>
+              <div className="space-y-2">
+                <label className="type-label block">Base URL</label>
                 <input
                   type="text"
                   value={config.engines.openai.baseUrl}
@@ -694,8 +626,8 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                   className="crystal-input font-mono"
                 />
               </div>
-              <div className="space-y-1">
-                <label className="type-caption block">模型名称</label>
+              <div className="space-y-2">
+                <label className="type-label block">模型名称</label>
                 <input
                   type="text"
                   value={config.engines.openai.model}
@@ -706,8 +638,8 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                   className="crystal-input font-mono"
                 />
               </div>
-              <div className="space-y-1">
-                <label className="type-caption block">翻译风格</label>
+              <div className="space-y-2">
+                <label className="type-label block">翻译风格</label>
                 <PortalSelect<TranslationStyle>
                   value={config.engines.openai.style}
                   onChange={(style) =>
@@ -718,7 +650,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
               </div>
             </div>
             <div className="space-y-1">
-              <label className="type-caption block">API Key（仅保存在本机，永不上传任何第三方服务器）</label>
+              <label className="type-label block">API Key（仅保存在本机，永不上传任何第三方服务器）</label>
               <input
                 type="password"
                 value={config.engines.openai.apiKey}
@@ -730,7 +662,7 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
               />
             </div>
             <div className="space-y-1">
-              <label className="type-caption block">自定义 System Prompt（留空使用内置专业翻译指令）</label>
+              <label className="type-label block">自定义 System Prompt（留空使用内置专业翻译指令）</label>
               <textarea
                 rows={2}
                 value={config.engines.openai.customPrompt}
@@ -756,12 +688,12 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                 disabled={testingId === "gemini"}
                 onClick={() => void handleTest("gemini")}
               >
-                测试连通
+                测试连接
               </Button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label className="type-caption block">Gemini API Key</label>
+              <div className="space-y-2">
+                <label className="type-label block">Gemini API Key</label>
                 <input
                   type="password"
                   value={config.engines.gemini.apiKey}
@@ -772,8 +704,8 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                   className="crystal-input font-mono"
                 />
               </div>
-              <div className="space-y-1">
-                <label className="type-caption block">模型名称</label>
+              <div className="space-y-2">
+                <label className="type-label block">模型名称</label>
                 <input
                   type="text"
                   value={config.engines.gemini.model}
@@ -784,8 +716,8 @@ export const EnginesSettingsPage: React.FC<EnginesSettingsPageProps> = ({
                   className="crystal-input font-mono"
                 />
               </div>
-              <div className="space-y-1">
-                <label className="type-caption block">翻译风格</label>
+              <div className="space-y-2">
+                <label className="type-label block">翻译风格</label>
                 <PortalSelect<TranslationStyle>
                   value={config.engines.gemini.style}
                   onChange={(style) =>
