@@ -15,6 +15,11 @@ node scripts/spec-audit.mjs
 if ($LASTEXITCODE -ne 0) { throw "Spec audit failed" }
 
 Write-Host "[2/3] Building Tauri v2 release binary & NSIS installer..."
+# Keep this computer's folder names, such as the user name, out of the published program
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+    "--remap-path-prefix=$env:USERPROFILE=~",
+    "--remap-path-prefix=$root=."
+) -join [char]0x1f
 & npx.cmd tauri build
 if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
 
